@@ -1,0 +1,28 @@
+# ---- Secrets: never commit ----
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+.clasprc.json
+**/.clasprc.json
+credentials*.json
+service-account*.json
+*secret*
+!tools/secret-guard.sh
+!tools/secret-patterns.txt
+*.secrets
+secrets/
+.netlify/
+**/.netlify/
+.claude/settings.local.json
+# local-only data / build
+*.sqlite
+*.sqlite3
+*.db
+node_modules/
+__pycache__/
+.venv/
+.pytest_cache/

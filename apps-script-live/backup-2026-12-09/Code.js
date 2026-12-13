@@ -1,0 +1,1634 @@
+const IST = 'Asia/Kolkata';
+const MINUTE = 60000;
+const SOURCES = ['Binance', 'KuCoin', 'OKX'];
+const TF_MINUTES = {'15m':15,'30m':30,'1h':60,'2h':120,'4h':240};
+const BASE_TFS = ['15m','30m','1h'];
+const SPOT_METALS = {
+  XAUUSD:{name:'Gold Spot',yahoo:'XAUUSD=X',twelve:'XAU/USD',proxy:'GC=F',label:'Proxy: Gold Futures'},
+  XAGUSD:{name:'Silver Spot',yahoo:'XAGUSD=X',twelve:'XAG/USD',proxy:'SI=F',label:'Proxy: Silver Futures'}
+};
+const TREND_UP = '▲ Bullish';
+const TREND_DOWN = '▼ Bearish';
+const ACTIONS = ['🟢 STRONG BUY', '🟢 BUY', '🟡 WAIT', '⚪ AVOID', '🔴 SELL / STAY OUT'];
+const COLORS = ['#00e676', '#acefc6', '#fff0a1', '#e5e7eb', '#ffd9da'];
+const NAVY = '#142748';
+const CRYPTO = 'BTC ETH SOL PENGU PEPE LINK TRX XRP DOGE XMR NEAR LTC AVAX SUI UNI SHIB ENA ONDO ASTER ALGO DOT ICP MNT PUMP KAS ETC ARB OP JUP POL RENDER ATOM CAKE BNB ADA TON HBAR APT BCH'.split(' ');
+const STOCKS = 'RELIANCE.NS TCS.NS HDFCBANK.NS INFY.NS SBIN.NS'.split(' ');
+const FOREX = 'EURUSD=X GBPUSD=X USDJPY=X AUDUSD=X USDINR=X'.split(' ');
+const HEADERS = ['Symbol','Group','Last Price','EMA 8','EMA 50','EMA 200','Base Trend','HTF Trend','RSI 14','Volume Ratio','Distance EMA 50','ATR 14','Suggested SL','Cross','Candles Ago','Cross Time (IST)','24h Change','Score','Action','Reason','Last Updated (IST)','Status/Error','TF','Source','Name','HTF','Candle Close (IST)'];
+const ENTRY_HEADERS = ['Entry Signal','Entry','SL','TP1','TP2','R:R','Qty','Margin','Valid Until (IST)','Notional','Leverage','Entry Note'];
+const ENTRY_LABELS = {buy:'🟢 BUY NOW',sell:'🔴 SELL NOW',ready:'⏳ GET READY',expired:'⌛ EXPIRED',reached:'✓ ENTRY REACHED'};
+const ENTRY_SETTINGS = [['Capital (USDT)',500],['Risk per trade %',1],['Leverage',3]];
+const JOURNAL_HEADER_ROW=13;
+const JOURNAL_COLUMNS=['Signal Time (IST)','Symbol','TF','Side','Entry','SL','TP1','TP2','Score','Reason','Status',
+  'Result (R)','Result Time (IST)','Elapsed (h)','Source','Fill Time (IST)','Valid Until (IST)','Instrument','Group',
+  'Signal ID','Checked Through (IST)','Last Close','Data Status'];
+const BACKTEST_JOB_KEY='DASH_BACKTEST_JOB_V1';
+const BACKTEST_HEADERS=['Symbol','TF','HTF','Source','Trades','Win Rate','Avg R','Total R','Max Loss Streak','Profit Factor','Candles','Status','Outcome Data'];
+const ENTRY_NOTE = 'Entry qualifies from closed candles. BUY/SELL NOW uses a cross at most two candles old, matching HTF, EMA 200 and RSI confirmation, and price within 1.5% of EMA 8. Crypto alts require known BTC HTF not opposed. GET READY: gap at most 0.3%, converging from the pre-cross side of matching HTF. A plan is fixed at the qualifying close and lasts three timeframe intervals. Only a subsequent closed candle can touch entry. ENTRY REACHED records a candle touch, not an execution. SL distance is the larger of the 10-bar swing distance and 1.5 ATR, capped at 3%. TP1/TP2 are 1.5R/2.5R. Margin is an estimate in USDT; USD is treated as equivalent to USDT and INR/JPY are converted from scanner FX quotes. Qty is raw size before exchange lot rules, fees or funding.';
+const LOGIC = 'Score (0–100): +25 fast EMA above slow EMA; +20 higher-timeframe bullish; +15 price above EMA 200; +15 fresh bullish cross; +10 RSI 50–68; +10 volume ratio at least 1.3x; +5 absolute EMA 50 distance under 2%. Penalties: −15 RSI above 75; −10 absolute distance above 4%; −15 Crypto alts when BTC HTF is bearish. Volume ratio uses the previous 20 closed candles. Spot metals and Forex omit volume and scale the net score by 100/90. 80+ Strong Buy, 60–79 Buy, 40–59 Wait, 20–39 Avoid, below 20 Sell / Stay Out. Fresh bearish cross with bearish HTF overrides the score. Suggested buy stop = closed price − 1.5 × ATR. 24h change compares the latest closed price with the last available close at or before 24h earlier. Cross age is in candles of the displayed TF. A dash means unavailable.';
+const NEWS_FEEDS = [
+  ['Google Crypto','https://news.google.com/rss/search?q=bitcoin+OR+crypto+when:1d&hl=en-IN&gl=IN&ceid=IN:en'],
+  ['Cointelegraph','https://cointelegraph.com/rss'],
+  ['Google Gold / FX','https://news.google.com/rss/search?q=gold+price+OR+forex+when:1d&hl=en-IN&gl=IN&ceid=IN:en']
+];
+const ALIASES = 'Bitcoin|Ethereum|Solana|Pudgy Penguins|Pepe|Chainlink|Tron|XRP|Dogecoin|Monero|Near Protocol|Litecoin|Avalanche|Sui|Uniswap|Shiba Inu|Ethena|Ondo|Aster|Algorand|Polkadot|Internet Computer|Mantle|Pump.fun|Kaspa|Ethereum Classic|Arbitrum|Optimism|Jupiter|Polygon|Render|Cosmos|PancakeSwap|BNB|Cardano|Toncoin|Hedera|Aptos|Bitcoin Cash'.split('|');
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('📈 EMA Scanner')
+    .addItem('Run scan now','runScan').addItem('Refresh news','refreshNews')
+    .addSeparator().addItem('Start auto-scan','startAutoScan')
+    .addItem('Stop auto-scan','stopAutoScan').addSeparator()
+    .addItem('🧪 Run backtest','runBacktest')
+    .addItem('🔑 Rotate API key','rotateTradeRiDEKey').addToUi();
+}
+
+function setup() {
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('DASH_BOOK', book.getId());
+  book.setSpreadsheetTimeZone(IST);
+  const dashboard = getSheet_(book, 'Dashboard');
+  book.setActiveSheet(dashboard);
+  book.moveActiveSheet(1);
+  const watch = getSheet_(book, 'Watchlist');
+  if (!props.getProperty('DASH_WATCH_V2')) {
+    const oldRows = watch.getDataRange().getValues().slice(1);
+    const active = new Map(oldRows.map(row => [String(row[0]).toUpperCase(), row[2] !== false]));
+    const rows = CRYPTO.map(base => [base + 'USDT','Crypto'])
+      .concat([['PAXGUSDT','Gold'],['GC=F','Gold']], FOREX.map(s => [s,'Forex']), STOCKS.map(s => [s,'Stock']));
+    const unique = Array.from(new Map(rows.map(row => [row[0],row])).values());
+    watch.getRange('A:C').clearDataValidations();
+    watch.clear();
+    watch.getRange(2,3,unique.length,1).insertCheckboxes();
+    watch.getRange(1,1,unique.length + 1,3).setValues([['Symbol','Group','Active']].concat(
+      unique.map(row => row.concat(active.has(row[0]) ? active.get(row[0]) : true))));
+    SpreadsheetApp.flush();
+    props.setProperty('DASH_WATCH_V2','1');
+  }
+  watch.getRange(2,2,watch.getMaxRows()-1,1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['Crypto','Gold','Forex','Stock'],true).setAllowInvalid(false).build());
+  header_(watch.getRange(1,1,1,3));
+  watch.setFrozenRows(1);
+  watch.setColumnWidths(1,3,130);
+  const settings = getSheet_(book,'Settings');
+  if (!settings.getLastRow()) settings.getRange(1,1,7,2).setValues([
+    ['Setting','Value'],['Fast EMA',8],['Slow EMA',50],['Timeframe','15m'],
+    ['Fresh signal lookback (candles)',3],['Telegram Bot Token',''],['Telegram Chat ID','']]);
+  settings.getRange('A9:B9').setValues([['Logic',LOGIC]]).setWrap(true);
+  settings.getRange('B9').setNote(LOGIC);
+  settings.setColumnWidth(2,460);
+  settings.setRowHeight(9,155);
+  getSheet_(book,'Signals');
+  getSheet_(book,'News');
+  onOpen();
+  showSchedule_(book);
+}
+
+function installTimeframes() {
+  const book=book_();
+  const lock=LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const watch=book.getSheetByName('Watchlist');
+    const rows=watch.getDataRange().getDisplayValues();
+    watch.getRange(1,4).setValue('Name');
+    header_(watch.getRange(1,1,1,4));
+    watch.setColumnWidth(4,150);
+    const absent=Object.keys(SPOT_METALS).filter(symbol=>!rows.some(row=>row[0].trim().toUpperCase()===symbol));
+    if(absent.length){
+      const firstGold=rows.findIndex((row,i)=>i>0&&row[1]==='Gold');
+      const start=firstGold<0?rows.length+1:firstGold+1;
+      watch.insertRowsBefore(start,absent.length);
+      watch.getRange(start,3,absent.length,1).insertCheckboxes();
+      watch.getRange(start,1,absent.length,4).setValues(absent.map(symbol=>[symbol,'Gold',true,SPOT_METALS[symbol].name]));
+    }
+    const settings=book.getSheetByName('Settings');
+    settings.getRange('B9').setValue(LOGIC).setNote(LOGIC);
+    const found=settings.getDataRange().getDisplayValues().some(row=>row[0].trim().toLowerCase()==='twelve data api key');
+    if(!found){
+      const row=settings.getLastRow()+1;
+      settings.getRange(row,1,1,2).setNumberFormat('@').setValues([['Twelve Data API Key','']]);
+      settings.getRange(row,2).setNote('Optional. Used for XAU/USD and XAG/USD only after Yahoo spot fails.');
+    }
+    SpreadsheetApp.flush();
+    onOpen();
+  } finally {lock.releaseLock();}
+}
+
+function installEntryEngine() {
+  const lock=LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sheet=book_().getSheetByName('Settings');
+    const labels=new Set(sheet.getDataRange().getDisplayValues().map(row=>row[0].trim().toLowerCase()));
+    const missing=ENTRY_SETTINGS.filter(([name])=>!labels.has(name.toLowerCase()));
+    if(missing.length)sheet.getRange(sheet.getLastRow()+1,1,missing.length,2).setValues(missing);
+    const refreshed=sheet.getDataRange().getDisplayValues();
+    refreshed.forEach((row,index)=>{
+      if(row[0].trim().toLowerCase()==='risk per trade %')
+        sheet.getRange(index+1,2).setNote('Enter 1 for 1% of capital; enter 0.5 for 0.5%.');
+    });
+    SpreadsheetApp.flush();
+  } finally {lock.releaseLock();}
+}
+
+function getSheet_(book,name) {
+  return book.getSheetByName(name) || book.insertSheet(name);
+}
+
+function book_() {
+  const id = PropertiesService.getScriptProperties().getProperty('DASH_BOOK');
+  if (!id) throw new Error('Run setup once from the bound spreadsheet.');
+  return SpreadsheetApp.openById(id);
+}
+
+function header_(range) {
+  return range.setBackground(NAVY).setFontColor('#ffffff').setFontWeight('bold');
+}
+
+function ist_(time) {
+  return Utilities.formatDate(new Date(time), IST, 'yyyy-MM-dd HH:mm') + ' IST';
+}
+
+function readOptions_(book) {
+  const data = Object.fromEntries(book.getSheetByName('Settings').getDataRange().getDisplayValues()
+    .slice(1).map(row => [row[0].trim().toLowerCase(),row[1].trim()]));
+  const fast = Number(data['fast ema']);
+  const slow = Number(data['slow ema']);
+  const lookback = Number(data['fresh signal lookback (candles)']);
+  if (![fast,slow,lookback].every(Number.isInteger) || fast < 1 || slow <= fast || slow > 250 ||
+      lookback < 1 || lookback > 100 || data.timeframe !== '15m') {
+    throw new Error('Settings require 15m, positive EMA periods (fast < slow ≤ 250), and lookback of 1–100.');
+  }
+  const entry=Object.fromEntries(ENTRY_SETTINGS.map(([name,value])=>[name.toLowerCase(),data[name.toLowerCase()]||value]));
+  const capital=Number(entry['capital (usdt)']);
+  const risk=Number(String(entry['risk per trade %']).replace(/%\s*$/,''));
+  const leverage=Number(entry.leverage);
+  return {fast,slow,lookback,token:data['telegram bot token'],chat:data['telegram chat id'],twelveKey:data['twelve data api key']||'',
+    entrySizing:{capital,risk,leverage,valid:[capital,risk,leverage].every(Number.isFinite)&&capital>0&&risk>0&&risk<=100&&leverage>=1}};
+}
+
+function watchlist_(book) {
+  const rows = book.getSheetByName('Watchlist').getDataRange().getValues().slice(1);
+  const unique = new Map();
+  rows.forEach(([name,group,on,,entriesEnabled]) => {
+    const symbol = String(name).trim().toUpperCase().replace(/^MATICUSDT$/,'POLUSDT');
+    if (on === true && /^[A-Z0-9][A-Z0-9.=-]{0,24}$/.test(symbol) && !unique.has(symbol)) {
+      unique.set(symbol,{symbol,group,crypto:group === 'Crypto' || symbol === 'PAXGUSDT',
+        entriesEnabled:entriesEnabled!==false && String(entriesEnabled).toUpperCase()!=='FALSE'});
+    }
+  });
+  return [...unique.values()];
+}
+
+function req_(url, extra) {
+  return Object.assign({url,muteHttpExceptions:true,followRedirects:true,
+    headers:{'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'}},extra);
+}
+
+function fetchBatches_(requests, consume, deadline) {
+  for (let i = 0; i < requests.length; i += 10) {
+    const batch = requests.slice(i,i+10);
+    if (deadline && Date.now() > deadline) {
+      batch.forEach(item => consume(item,null,'scan time budget reached'));
+      continue;
+    }
+    let responses;
+    try {
+      responses = UrlFetchApp.fetchAll(batch.map(item => item.request));
+    } catch (error) {
+      batch.forEach(item => consume(item,null,'network batch failed: ' + String(error.message).slice(0,130)));
+      continue;
+    }
+    batch.forEach((item,index) => consume(item,responses[index],''));
+    if (i+10 < requests.length) Utilities.sleep(180);
+  }
+}
+
+function json_(response, issue) {
+  if (!response) throw new Error(issue);
+  if (response.getResponseCode() !== 200) throw new Error('HTTP ' + response.getResponseCode());
+  return JSON.parse(response.getContentText());
+}
+
+function marketUrl_(instrument, source, tf, now, options) {
+  const ticker = instrument === 'TONUSDT' ? 'GRAMUSDT' : instrument;
+  const symbol = encodeURIComponent(ticker);
+  const pair = encodeURIComponent(ticker.replace(/-?USDT$/, '-USDT'));
+  if (source === 'Binance') return req_('https://data-api.binance.vision/api/v3/klines?symbol=' + symbol + '&interval=' + tf + '&limit=500');
+  if (source === 'KuCoin') {
+    const from = Math.floor((now-TF_MINUTES[tf]*MINUTE*550)/1000);
+    const interval = {'15m':'15min','30m':'30min','1h':'1hour','2h':'2hour','4h':'4hour'}[tf];
+    return req_('https://api.kucoin.com/api/v1/market/candles?symbol=' + pair + '&type=' + interval + '&startAt=' + from + '&endAt=' + Math.floor(now/1000));
+  }
+  if (source === 'OKX') return req_('https://www.okx.com/api/v5/market/candles?instId=' + pair + '&bar=' + tf.replace('h','H') + '&limit=300');
+  if (source === 'Twelve Data') {
+    const interval = {'15m':'15min','30m':'30min','1h':'1h','2h':'2h','4h':'4h'}[tf];
+    return req_('https://api.twelvedata.com/time_series?symbol=' + symbol + '&interval=' + interval +
+      '&outputsize=500&timezone=UTC&apikey=' + encodeURIComponent(options.twelveKey));
+  }
+  // Yahoo's chart endpoint is unofficial and may change.
+  const host = source === 'Yahoo 2' ? 'query2' : 'query1';
+  const interval = tf==='15m' ? '15m&range=1mo' : tf==='30m' ? '30m&range=1mo' : '60m&range=6mo';
+  return req_('https://' + host + '.finance.yahoo.com/v8/finance/chart/' + symbol + '?interval=' +
+    interval + '&includePrePost=false');
+}
+
+function candleRows_(body, source, tf, now, item) {
+  const yahoo = source.startsWith('Yahoo');
+  const span = (yahoo && TF_MINUTES[tf]>60 ? 60 : TF_MINUTES[tf])*MINUTE;
+  let raw;
+  if (source === 'Binance') {
+    if (!Array.isArray(body)) throw new Error(body.msg || 'unexpected Binance response');
+    raw = body.map(r => [r[0],r[2],r[3],r[4],r[5],Number(r[6])+1]);
+  } else if (source === 'KuCoin') {
+    if (String(body.code) !== '200000' || !Array.isArray(body.data)) throw new Error(body.msg || 'API code ' + body.code);
+    raw = body.data.map(r => [Number(r[0])*1000,r[3],r[4],r[2],r[5]]);
+  } else if (source === 'OKX') {
+    if (String(body.code) !== '0' || !Array.isArray(body.data)) throw new Error(body.msg || 'API code ' + body.code);
+    raw = body.data.filter(r => String(r[8]) === '1').map(r => [r[0],r[2],r[3],r[4],r[5]]);
+  } else if (source === 'Twelve Data') {
+    if (!Array.isArray(body.values)) throw new Error('Twelve Data rejected request' + (Number.isInteger(body.code) ? ' ('+body.code+')' : ''));
+    raw = body.values.map(r => [Date.parse(String(r.datetime).replace(' ','T')+'Z'),r.high,r.low,r.close,r.volume]);
+  } else {
+    const result = body.chart && body.chart.result && body.chart.result[0];
+    if (!result || !result.timestamp || !result.indicators || !result.indicators.quote || !result.indicators.quote[0]) throw new Error('chart candles unavailable');
+    const q = result.indicators.quote[0];
+    raw = result.timestamp.map((t,i) => [t*1000,q.high[i],q.low[i],q.close[i],q.volume && q.volume[i]]);
+  }
+  const rows = new Map();
+  raw.forEach(([t,h,l,c,v,end]) => {
+    if ([t,h,l,c].some(x => x == null || x === '' || !Number.isFinite(Number(x)))) return;
+    const time = Number(t);
+    const closeTime = end || time+span;
+    if (time <= 0 || closeTime > now || Number(c) <= 0 || Number(h) < Number(l)) return;
+    rows.set(time,{time,closeTime,high:Number(h),low:Number(l),close:Number(c),
+      vol:v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v)});
+  });
+  const ordered = [...rows.values()].sort((a,b) => a.time-b.time);
+  return yahoo && TF_MINUTES[tf]>60 ? aggregateYahoo_(ordered,tf,item.group,now) : ordered;
+}
+
+function aggregateYahoo_(hourly,tf,group,now) {
+  const hours=TF_MINUTES[tf]/60, span=hours*60*MINUTE;
+  const offset=group==='Stock' ? 225*MINUTE : 0; // NSE 09:15 IST session anchor.
+  const windows=new Map();
+  hourly.forEach(c=>{
+    const start=Math.floor((c.time-offset)/span)*span+offset;
+    const groupBars=windows.get(start)||[];
+    groupBars.push(c); windows.set(start,groupBars);
+  });
+  return [...windows].filter(([start,bars])=>start+span<=now && bars.length===hours &&
+    bars.every((bar,i)=>bar.time===start+i*60*MINUTE)).map(([time,bars])=>({
+      time,closeTime:time+span,high:Math.max(...bars.map(c=>c.high)),low:Math.min(...bars.map(c=>c.low)),
+      close:bars[bars.length-1].close,vol:bars.every(c=>c.vol!==null)?bars.reduce((sum,c)=>sum+c.vol,0):null
+    }));
+}
+
+function candidates_(item,options,prior,day) {
+  const spot=SPOT_METALS[item.symbol];
+  const rank=(instrument,sources,proxy='')=>BASE_TFS.flatMap(tf=>sources.map(source=>({tf,source,instrument,proxy})));
+  const feeds=item.crypto ? (/^(XMR|KAS|MNT)USDT$/.test(item.symbol)?['KuCoin','OKX']:SOURCES) : ['Yahoo','Yahoo 2'];
+  const ordered=spot ? rank(spot.yahoo,feeds).concat(
+    options.twelveKey?rank(spot.twelve,['Twelve Data']):[],rank(spot.proxy,feeds,spot.label)) : rank(item.symbol,feeds);
+  if (!prior) return ordered;
+  const successful=ordered.find(v=>v.tf===prior.tf && v.source===prior.source && v.instrument===prior.instrument);
+  if(!successful)return ordered;
+  const remaining=ordered.filter(v=>v!==successful);
+  if(prior.probeDay!==day || prior.twelve!==Boolean(options.twelveKey)) {
+    const first=remaining.filter(v=>spot && successful.proxy ? !v.proxy :
+      v.tf==='15m' && (!spot || v.source===successful.source || v.source.startsWith('Yahoo')));
+    const firstSet=new Set(first);
+    return first.concat(successful,remaining.filter(v=>!firstSet.has(v)));
+  }
+  return [successful].concat(remaining);
+}
+
+function marketData_(items, options, now, props) {
+  const cached=props.getProperties();
+  const day=Utilities.formatDate(new Date(now),IST,'yyyy-MM-dd');
+  const tasks = items.map(item => {
+    let prior;
+    try {prior=JSON.parse(cached['DASH_TF_'+item.symbol]||'null');} catch (_) {prior=null;}
+    if (!prior && !SPOT_METALS[item.symbol] && cached['DASH_SOURCE_'+item.symbol]) {
+      prior={tf:'15m',source:cached['DASH_SOURCE_'+item.symbol],instrument:item.symbol,probeDay:day,twelve:Boolean(options.twelveKey)};
+    }
+    return {item,chain:candidates_(item,options,prior,day),errors:[]};
+  });
+  const minimum=Math.max(210,options.slow+options.lookback+1);
+  const budget=now+230000;
+  const update={};
+  const maxRounds=Math.max(0,...tasks.map(t=>t.chain.length));
+  for(let round=0;round<maxRounds;round++){
+    const requests=tasks.filter(t=>!t.base && t.chain[round]).map(task=>{
+      const candidate=task.chain[round];
+      return {task,candidate,request:marketUrl_(candidate.instrument,candidate.source,candidate.tf,now,options)};
+    });
+    if (!requests.length) continue;
+    fetchBatches_(requests,({task,candidate},response,error)=>{
+      const {tf,source,instrument,proxy}=candidate;
+      try {
+        const rows=candleRows_(json_(response,error),source,tf,now,task.item);
+        if (rows.length<minimum) throw new Error(rows.length+' valid closed candles; need '+minimum);
+        const stale=now-rows[rows.length-1].closeTime>2*TF_MINUTES[tf]*MINUTE;
+        if (task.item.crypto && stale) throw new Error('stale candles on a 24/7 market');
+        task.base={source,tf,instrument,proxy,quarter:rows,closed:stale};
+        update['DASH_TF_'+task.item.symbol]=JSON.stringify({source,tf,instrument,probeDay:day,twelve:Boolean(options.twelveKey)});
+      } catch (failure) {
+        task.errors.push(source+' '+tf+': '+safeMarketError_(failure,options));
+      }
+    },budget);
+    if(Date.now()>budget)break;
+  }
+  const completed=tasks.filter(t=>t.base);
+  const confirmation=(task,tf)=>({task,tf,request:marketUrl_(task.base.instrument,task.base.source,tf,now,options)});
+  const confirmRows=(task,tf,body)=>{
+    const base=task.base;
+    if(base.source.startsWith('Yahoo')&&TF_MINUTES[tf]>60)task.htfRaw=body;
+    const rows=candleRows_(body,base.source,tf,now,task.item);
+    if(rows.length<options.slow)throw new Error(rows.length+' HTF candles; need '+options.slow);
+    task.result={...base,hour:rows,htf:tf};
+  };
+  const collect=({task,tf},response,error)=>{
+    try{
+      confirmRows(task,tf,json_(response,error));
+    }catch(failure){task.htfError=tf+': '+safeMarketError_(failure,options);}
+  };
+  fetchBatches_(completed.map(t=>confirmation(t,{'15m':'1h','30m':'2h','1h':'4h'}[t.base.tf])),collect,budget);
+  const retries=completed.filter(t=>!t.result && t.base.tf==='30m');
+  retries.filter(t=>t.htfRaw).forEach(task=>{
+    try{confirmRows(task,'4h',task.htfRaw);}catch(failure){task.htfError='4h: '+safeMarketError_(failure,options);}
+  });
+  fetchBatches_(retries.filter(t=>!t.result&&!t.htfRaw).map(t=>confirmation(t,'4h')),collect,budget);
+  completed.filter(t=>!t.result).forEach(task=>{task.result={...task.base,hour:[],htf:'',htfError:task.htfError};});
+  props.setProperties(update);
+  return tasks;
+}
+
+function safeMarketError_(failure,options) {
+  let message=String(failure.message||failure);
+  if(options.twelveKey)message=message.split(options.twelveKey).join('[redacted]');
+  return message.replace(/apikey=[^\s&]*/gi,'apikey=[redacted]').slice(0,145);
+}
+
+function ema_(values,period) {
+  const output = Array(values.length).fill(null);
+  if (values.length < period) return output;
+  let last = values.slice(0,period).reduce((a,b) => a+b,0)/period;
+  output[period-1] = last;
+  const k = 2/(period+1);
+  for(let i=period;i<values.length;i++) output[i] = last += (values[i]-last)*k;
+  return output;
+}
+
+function wilders_(values,period) {
+  let value = values.slice(0,period).reduce((a,b) => a+b,0)/period;
+  for(let i=period;i<values.length;i++) value += (values[i]-value)/period;
+  return value;
+}
+
+function indicators_(task, options) {
+  const data = task.result;
+  const candles = data.quarter;
+  const close = candles.map(c => c.close);
+  const last = close.length-1;
+  const fast = ema_(close,options.fast);
+  const slow = ema_(close,options.slow);
+  const e200 = ema_(close,200)[last];
+  const hourly = data.hour.map(c => c.close);
+  const hourUp = hourly.length ? ema_(hourly,options.fast).pop() > ema_(hourly,options.slow).pop() : null;
+  const up = fast[last] > slow[last];
+  let cross = '', ago = '', crossed = '', entryCross = null;
+  for(let i=last;i>last-Math.max(3,options.lookback) && i>0;i--) {
+    if (slow[i-1] == null) break;
+    const side=fast[i]>slow[i]&&fast[i-1]<=slow[i-1]?'Bullish':
+      fast[i]<slow[i]&&fast[i-1]>=slow[i-1]?'Bearish':'';
+    if (side) {
+      if(last-i<options.lookback){cross=side;ago=last-i;crossed=ist_(candles[i].time);}
+      if(last-i<=2)entryCross={side,time:candles[i].time,age:last-i};
+      break;
+    }
+  }
+  const gains = [], losses = [], tr = [];
+  for(let i=1;i<close.length;i++) {
+    const diff = close[i]-close[i-1];
+    gains.push(Math.max(0,diff)); losses.push(Math.max(0,-diff));
+    const c = candles[i];
+    tr.push(Math.max(c.high-c.low,Math.abs(c.high-close[i-1]),Math.abs(c.low-close[i-1])));
+  }
+  const gain = wilders_(gains,14), loss = wilders_(losses,14);
+  const rsi = loss === 0 ? (gain === 0 ? 50 : 100) : 100-100/(1+gain/loss);
+  const atr = wilders_(tr,14);
+  const vols = candles.slice(-21,-1).map(c => c.vol);
+  const avg = vols.every(v => v !== null) ? vols.reduce((a,b) => a+b,0)/20 : 0;
+  const rescale = task.item.group === 'Forex' || Boolean(SPOT_METALS[task.item.symbol]);
+  const volume = !rescale && avg>0 && candles[last].vol !== null ? candles[last].vol/avg : '';
+  const distance = close[last]/slow[last]-1;
+  const reference = candles.slice(0,-1).reverse().find(c => c.closeTime <= candles[last].closeTime-1440*MINUTE);
+  const change = reference ? close[last]/reference.close-1 : '';
+  return {item:task.item,source:data.source,tf:data.tf,htf:data.htf,htfError:data.htfError,closed:data.closed,
+    proxy:data.proxy,instrument:data.instrument,rescale,price:close[last],fast:fast[last],slow:slow[last],
+    e200,up,hourUp,rsi,volume,distance,atr,cross,ago,crossed,change,closeTime:candles[last].closeTime,
+    entryCross,entryGap:(fast[last]-slow[last])/slow[last],
+    entryPrevGap:(fast[last-1]-slow[last-1])/slow[last-1],entryCandles:candles};
+}
+
+// Shared pure rule evaluator for live scans and the later historical replay.
+function entryDecision_(row,btc) {
+  if(row.closed||row.hourUp===null||row.item.entriesEnabled===false)return {side:0,ready:false};
+  const side=row.hourUp===true?1:-1;
+  const cross=side>0?'Bullish':'Bearish';
+  const alt=row.item.group==='Crypto'&&row.item.symbol!=='BTCUSDT';
+  const btcAllows=!alt || (!btc?.closed && btc?.hourUp===(side>0));
+  const near=Number.isFinite(row.fast)&&row.fast>0&&Math.abs(row.price/row.fast-1)<=.015+1e-12;
+  const rsiOK=side>0?row.rsi>=50&&row.rsi<=70:row.rsi>=30&&row.rsi<=50;
+  const regime=Number.isFinite(row.e200)&&side*(row.price-row.e200)>0;
+  if(row.entryCross?.side===cross&&row.entryCross.age<=2&&near&&rsiOK&&regime&&btcAllows)
+    return {side,ready:false};
+  const gap=side*row.entryGap, prior=side*row.entryPrevGap;
+  return {side:0,ready:Number.isFinite(gap)&&Number.isFinite(prior)&&gap<=0&&gap>=-.003-1e-12&&gap>prior,
+    direction:side>0?'bullish':'bearish'};
+}
+
+function entryQuote_(row,fx) {
+  const symbol=row.item.symbol;
+  const quote=row.item.group==='Stock'?'INR':row.item.group==='Forex'?symbol.replace(/=X$/,'').slice(-3):'USD';
+  if(quote==='USD')return {quote,perUsdt:1};
+  const rate=fx.get('USD'+quote+'=X');
+  return {quote,perUsdt:rate && !rate.closed && rate.price>0?rate.price:null};
+}
+
+function buildEntryPlan_(row,side,sizing,fx) {
+  const entry=row.price;
+  if(!(entry>0)||!Number.isFinite(row.atr)||row.atr<0||!TF_MINUTES[row.tf])return null;
+  const recent=row.entryCandles.slice(-10);
+  if(recent.length<10)return null;
+  const swing=side>0?Math.min(...recent.map(c=>c.low)):Math.max(...recent.map(c=>c.high));
+  const risk=Math.min(entry*.03,Math.max(side*(entry-swing),1.5*row.atr));
+  if(!Number.isFinite(risk)||risk<=0)return null;
+  const {quote,perUsdt}=entryQuote_(row,fx);
+  const qty=sizing.valid&&perUsdt ? sizing.capital*(sizing.risk/100)/(risk/perUsdt) : null;
+  const notional=qty===null?null:qty*entry/perUsdt;
+  const margin=notional===null?null:notional/sizing.leverage;
+  const warning=!sizing.valid?'Sizing unavailable: check Capital, Risk %, and Leverage':
+    !perUsdt?'Sizing unavailable: missing USD/'+quote+' exchange rate':
+    margin>sizing.capital*.30?'⚠ Margin exceeds 30% of capital':'';
+  const sl=entry-side*risk;
+  return {side,entry,sl,tp1:entry+side*1.5*risk,tp2:entry+side*2.5*risk,rr:'1:1.5 / 1:2.5',
+    qty,margin,notional,leverage:sizing.valid?sizing.leverage:null,warning,timeframe:row.tf,
+    openedAt:row.closeTime,validUntil:row.closeTime+3*TF_MINUTES[row.tf]*MINUTE};
+}
+
+function advanceEntry_(row,btc,prior,sizing,fx,now) {
+  const decision=entryDecision_(row,btc);
+  const id=decision.side?[row.tf,row.instrument,row.entryCross.time,decision.side].join(':'):'';
+  let current=prior;
+  if(current?.status==='pending'){
+    const plan=current.plan;
+    const sameSeries=row.tf===plan.timeframe&&row.instrument===current.instrument&&row.source===current.source;
+    const touch=sameSeries ? row.entryCandles.find(c=>c.closeTime>plan.openedAt&&c.closeTime<=plan.validUntil&&
+      c.low<=plan.entry&&c.high>=plan.entry):null;
+    if(touch)current={...current,status:'reached',endedAt:touch.closeTime};
+    else if(!sameSeries||now>=plan.validUntil)current={...current,status:'expired',endedAt:sameSeries?plan.validUntil:now};
+  }
+  if(!row.closed&&id&&id!==current?.id&&current?.status!=='pending'){
+    const plan=buildEntryPlan_(row,decision.side,sizing,fx);
+    if(plan&&plan.validUntil>now)current={id,source:row.source,instrument:row.instrument,status:'pending',plan};
+  }
+  if(row.closed)return {state:current,view:{signal:'⏸ MARKET CLOSED'}};
+  if(row.item.entriesEnabled===false)return {state:current,view:{signal:'⚪ AVOID',warning:'Entries disabled in Watchlist'}};
+  if(current?.status==='pending')return {state:current,view:{...current.plan,signal:current.plan.side>0?ENTRY_LABELS.buy:ENTRY_LABELS.sell}};
+  if(current&&now-current.endedAt<=3*TF_MINUTES[current.plan.timeframe]*MINUTE)
+    return {state:current,view:{...current.plan,signal:ENTRY_LABELS[current.status]}};
+  if(decision.ready)return {state:current,view:{signal:ENTRY_LABELS.ready,warning:'EMA gap narrowing toward a '+decision.direction+' cross'}};
+  return {state:current,view:{signal:[ACTIONS[3],ACTIONS[4]].includes(row.action)?'⚪ AVOID':'🟡 WAIT'}};
+}
+
+function attachEntries_(rows,btc,results,sizing,props,now) {
+  const fx=new Map(results.filter(r=>r.item.group==='Forex').map(r=>[r.item.symbol,r]));
+  const saved=props.getProperties();
+  const updates={};
+  for(const row of rows){
+    const key='DASH_ENTRY_'+row.item.symbol;
+    let prior=null;
+    try{prior=JSON.parse(saved[key]||'null');}catch(error){console.log('Ignoring unreadable entry state for '+row.item.symbol);}
+    const result=advanceEntry_(row,btc,prior,sizing,fx,now);
+    row.entryPlan=result.view;
+    row.entryState=result.state;
+    if(result.state&&result.state!==prior)updates[key]=JSON.stringify(result.state);
+  }
+  return updates;
+}
+
+function entryCounts_(rows) {
+  return Object.fromEntries(Object.entries(ENTRY_LABELS).map(([key,label])=>
+    [key,rows.filter(row=>row.entryPlan?.signal===label).length]));
+}
+
+function score_(row,btc) {
+  let score = 0;
+  const reasons = [];
+  if (row.closed) return Object.assign(row,{score:'',action:'',reason:'Market closed · last closed '+row.tf+' candle',stop:''});
+  const distance = Math.abs(row.distance);
+  if (row.up) score += 25;
+  if (row.hourUp) score += 20;
+  if (row.price > row.e200) score += 15;
+  if (row.cross === 'Bullish') { score += 15; reasons.push('Fresh '+row.tf+' cross (' + row.ago + ' ago)'); }
+  if (row.rsi >= 50 && row.rsi <= 68) score += 10;
+  if (typeof row.volume === 'number' && row.volume >= 1.3) score += 10;
+  if (distance < .02) score += 5;
+  if (row.rsi > 75) { score -= 15; reasons.unshift('Overbought RSI ' + Math.round(row.rsi)); }
+  if (distance > .04) { score -= 10; reasons.unshift('Extended ' + (distance*100).toFixed(1) + '% from EMA'); }
+  if (btc && btc.hourUp===false && row.item.group === 'Crypto' && row.item.symbol !== 'BTCUSDT') {
+    score -= 15; reasons.push('BTC HTF bearish');
+  }
+  if (row.cross === 'Bearish') reasons.unshift('Fresh bearish '+row.tf+' cross');
+  reasons.push(row.hourUp===null?'HTF unavailable':row.htf+(row.hourUp?' bullish':' bearish'));
+  if (typeof row.volume === 'number' && row.volume >= 1.3) reasons.push('volume ' + row.volume.toFixed(1) + 'x');
+  row.score = Math.round(Math.min(100,Math.max(0,row.rescale?score*100/90:score)));
+  const index = row.cross === 'Bearish' && row.hourUp===false ? 4 : row.score>=80?0:row.score>=60?1:row.score>=40?2:row.score>=20?3:4;
+  row.action = ACTIONS[index];
+  row.reason = reasons.join(', ');
+  row.stop = index < 2 && row.price-1.5*row.atr > 0 ? row.price-1.5*row.atr : '';
+  return row;
+}
+
+function runScan() {
+  const start = Date.now();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) { console.log('Skipped scan: another update holds the lock'); return; }
+  try {
+    const book = book_();
+    const settings = readOptions_(book);
+    const items = watchlist_(book);
+    const scanItems = items.some(item => item.symbol === 'BTCUSDT') || !items.some(item => item.group === 'Crypto') ?
+      items : items.concat([{symbol:'BTCUSDT',crypto:true,group:'Crypto',reference:true}]);
+    const props = PropertiesService.getScriptProperties();
+    const tasks = marketData_(scanItems,settings,start,props);
+    const results = [], errors = [];
+    tasks.forEach(task => {
+      try {
+        if (!task.result) throw new Error(task.errors.join(' | '));
+        results.push(indicators_(task,settings));
+      } catch(error) {
+        if (!task.item.reference) errors.push({item:task.item,error:error.message});
+      }
+    });
+    const btc = results.find(row => row.item.symbol === 'BTCUSDT');
+    const rows = results.filter(row => !row.item.reference).map(row => score_(row,btc))
+      .sort((a,b) => Number(b.score!== '')-Number(a.score!== '') || b.score-a.score || a.item.symbol.localeCompare(b.item.symbol));
+    if (btc && btc.item.reference) score_(btc,btc);
+    const entryUpdates=attachEntries_(rows,btc,results,settings.entrySizing,props,Date.now());
+    writeSignals_(book,rows,errors,start,settings);
+    SpreadsheetApp.flush();
+    if(Object.keys(entryUpdates).length)props.setProperties(entryUpdates);
+    writeDashboard_(book,rows,btc,errors,start,settings,readFear_());
+    try {
+      const stats=journalTick_(book,rows,tasks,settings,start);
+      renderJournalDashboard_(book);
+      console.log('JOURNAL '+stats.total+' signals; '+stats.closed+' completed; '+stats.open+' open; '+stats.unfilled+' unfilled.');
+    } catch (error) {
+      console.error('JOURNAL update failed: '+safeMarketError_(error,settings));
+      book.toast('Signal scan saved. Journal update needs attention.','TradeRiDE Scanner');
+    }
+    sendAlerts_(rows,settings,props);
+    const seconds = (Date.now()-start)/1000;
+    book.getSheetByName('Dashboard').getRange('A3:F3').setValue(
+      'Scan: ' + rows.length + ' OK / ' + errors.length + ' errors · ' + seconds.toFixed(1) + ' seconds');
+    console.log('SCAN ' + seconds.toFixed(1) + ' seconds; ' + rows.length + ' OK, ' + errors.length + ' errors. ' +
+      errors.map(row => row.item.symbol + ': ' + row.error).join(' | '));
+    const counts=entryCounts_(rows);
+    console.log('ENTRY: BUY NOW '+counts.buy+'; SELL NOW '+counts.sell+'; GET READY '+counts.ready+
+      '; REACHED '+counts.reached+'; EXPIRED '+counts.expired);
+    book.toast(rows.length + ' OK · ' + errors.length + ' errors · ' + seconds.toFixed(1) + 's','EMA Scanner');
+  } finally { lock.releaseLock(); }
+}
+
+function writeSignals_(book,rows,errors,start,options) {
+  const sheet = book.getSheetByName('Signals');
+  if (sheet.getFilter()) sheet.getFilter().remove();
+  sheet.clear();
+  const headers=HEADERS.concat(ENTRY_HEADERS);
+  if(sheet.getMaxColumns()<headers.length)sheet.insertColumnsAfter(sheet.getMaxColumns(),headers.length-sheet.getMaxColumns());
+  const timestamp = ist_(start);
+  headers[3] = 'EMA ' + options.fast; headers[4] = 'EMA ' + options.slow;
+  headers[10] = 'Distance EMA ' + options.slow;
+  const values = rows.map(r => {
+    const source=r.source+(r.proxy?' · '+r.instrument:r.item.symbol==='TONUSDT'?' · GRAMUSDT':'');
+    const status=r.closed?'⏸ MARKET CLOSED'+(r.proxy?' | '+r.proxy:''):r.proxy||'OK - '+source;
+    const p=r.entryPlan||{};
+    return [r.item.symbol,r.item.group,r.price,r.fast,r.slow,r.e200,r.up?TREND_UP:TREND_DOWN,
+      r.hourUp===null?'':r.hourUp?TREND_UP:TREND_DOWN,r.rsi,r.volume,r.distance,r.atr,r.stop,r.cross,r.ago,r.crossed,r.change,
+      r.score,r.action,r.reason,timestamp,status+(r.htfError?' | HTF unavailable: '+r.htfError:''),
+      r.tf,source,SPOT_METALS[r.item.symbol]?.name||'',r.htf,ist_(r.closeTime),p.signal||'',
+      p.entry??'',p.sl??'',p.tp1??'',p.tp2??'',p.rr||'',p.qty??'',p.margin??'',p.validUntil?ist_(p.validUntil):'',
+      p.notional??'',p.leverage??'',p.warning||''];
+  });
+  errors.forEach(e => {
+    const row = Array(headers.length).fill('');
+    row[0]=e.item.symbol; row[1]=e.item.group; row[20]=timestamp; row[21]='ERROR: ' + e.error;
+    row[24]=SPOT_METALS[e.item.symbol]?.name||'';
+    values.push(row);
+  });
+  const needed = values.length+1;
+  if (sheet.getMaxRows()<needed) sheet.insertRowsAfter(sheet.getMaxRows(),needed-sheet.getMaxRows());
+  sheet.getRange(1,1,needed,headers.length).setValues([headers].concat(values)).setFontSize(11);
+  sheet.getRange(1,18).setNote(LOGIC);
+  sheet.getRange(1,28).setNote(ENTRY_NOTE);
+  header_(sheet.getRange(1,1,1,headers.length)).setWrap(true);
+  sheet.setFrozenRows(1);
+  sheet.setFrozenColumns(1);
+  sheet.setRowHeight(1,38);
+  if (needed>1) {
+    const n = needed-1;
+    [3,4,5,6,12,13,29,30,31,32].forEach(col => sheet.getRange(2,col,n,1).setNumberFormat('[>=1]0.00;[>=0.0001]0.00000;0.00000000'));
+    sheet.getRange(2,34,n,1).setNumberFormat('0.########');
+    [35,37].forEach(col=>sheet.getRange(2,col,n,1).setNumberFormat('0.00 "USDT"'));
+    sheet.getRange(2,38,n,1).setNumberFormat('0.##"x"');
+    [11,17].forEach(col => sheet.getRange(2,col,n,1).setNumberFormat('0.00%'));
+    sheet.getRange(2,9,n,1).setNumberFormat('0.0');
+    sheet.getRange(2,10,n,1).setNumberFormat('0.00"x"');
+    sheet.getRange(2,7,n,13).setHorizontalAlignment('center');
+    sheet.getRange(1,1,needed,headers.length).createFilter();
+    sheet.setRowHeights(2,n,26);
+    const area = sheet.getRange(2,1,n,headers.length);
+    const trend = sheet.getRange(2,7,n,2);
+    const band=sheet.getRange(2,28,n,1);
+    const entryColors={[ENTRY_LABELS.buy]:'#00e676',[ENTRY_LABELS.sell]:'#ff8398',[ENTRY_LABELS.ready]:'#ffec8a',
+      [ENTRY_LABELS.expired]:'#d5dde9',[ENTRY_LABELS.reached]:'#bde1f7'};
+    sheet.setConditionalFormatRules([
+      ...Object.entries(entryColors).map(([label,color])=>SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(label)
+        .setBackground(color).setBold(true).setRanges([band]).build()),
+      ...[TREND_UP,TREND_DOWN].map((t,i) => SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(t)
+        .setFontColor(i?'#aa1720':'#075e2e').setBold(true).setRanges([trend]).build()),
+      ...ACTIONS.map((action,i) => SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=$S2="' + action + '"').setBackground(COLORS[i]).setRanges([area]).build())
+    ]);
+    // Use direct backgrounds so trend and row formatting also combine on clients that stop after one rule.
+    sheet.getRange(2,1,n,headers.length).setBackgrounds(values.map(row => {
+      const colors=Array(headers.length).fill(COLORS[ACTIONS.indexOf(row[18])]||'#ffffff');
+      colors[27]=entryColors[row[27]]||'#f2f4f8';
+      return colors;
+    }));
+    band.setFontWeight('bold').setHorizontalAlignment('center');
+  } else sheet.setConditionalFormatRules([]);
+  [115,88,100,92,92,92,110,110,74,90,100,92,105,92,78,158,94,76,175,370,158,400,62,140,125,65,168,148,95,95,95,95,121,110,115,170,121,78,310]
+    .forEach((width,i) => sheet.setColumnWidth(i+1,width));
+}
+
+function installJournal() {
+  const lock=LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const book=book_();
+    const sheet=journalSheet_(book);
+    formatJournalIntro_(sheet);
+    if(sheet.getLastRow()===JOURNAL_HEADER_ROW)writeJournalSummary_(sheet,journalStats_([]));
+    renderJournalDashboard_(book);
+    SpreadsheetApp.flush();
+  } finally {lock.releaseLock();}
+}
+
+function journalSheet_(book) {
+  const sheet=getSheet_(book,'Journal');
+  if(sheet.getRange(JOURNAL_HEADER_ROW,1).getValue()===JOURNAL_COLUMNS[0])return sheet;
+  if(sheet.getLastRow()>0)throw new Error('Existing Journal has a different layout; no rows were overwritten.');
+  sheet.setHiddenGridlines(true);
+  sheet.setFrozenRows(JOURNAL_HEADER_ROW);
+  sheet.setFrozenColumns(2);
+  sheet.setTabColor('#24624f');
+  formatJournalIntro_(sheet);
+  header_(sheet.getRange(JOURNAL_HEADER_ROW,1,1,JOURNAL_COLUMNS.length)).setValues([JOURNAL_COLUMNS]).setWrap(true);
+  sheet.setRowHeight(JOURNAL_HEADER_ROW,34);
+  [155,128,70,98,108,100,100,100,75,335,153,95,156,100,122,155,155,118,102,230,165,105,242]
+    .forEach((width,index)=>sheet.setColumnWidth(index+1,width));
+  sheet.hideColumns(18,5);
+  const statuses={'AWAITING ENTRY':'#fff0a1',OPEN:'#d9ecfb','TP1 HIT':'#b8efcf','TP2 HIT':'#91e8bc','SL HIT':'#ffd9da',
+    'EXPIRED (48h)':'#e5e7eb','ENTRY EXPIRED':'#e5e7eb'};
+  const statusCells=sheet.getRange(JOURNAL_HEADER_ROW+1,11,sheet.getMaxRows()-JOURNAL_HEADER_ROW,1);
+  sheet.setConditionalFormatRules(Object.entries(statuses).map(([status,color])=>
+    SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(status).setBackground(color).setBold(true).setRanges([statusCells]).build()));
+  return sheet;
+}
+
+function formatJournalIntro_(sheet) {
+  sheet.getRange('A2:B3').clearContent();
+  sheet.getRange('A2').setValue('TradeRiDE Forward Test').setFontSize(14).setFontWeight('bold').setFontColor(NAVY);
+  sheet.getRange('A2:N2').setBorder(null,null,true,null,null,null,'#7891aa',SpreadsheetApp.BorderStyle.SOLID);
+  sheet.getRange('A3').setValue('Journal');
+  sheet.getRange('A10:C11').setValues([
+    ['Model','','Paper entry on a later candle touch. SL first if both SL and a target are hit.'],
+    ['Results','','Win rate uses completed, filled plans. An unfilled entry has no R.']
+  ]).setWrapStrategy(SpreadsheetApp.WrapStrategy.OVERFLOW);
+  sheet.getRange('C10:C11').setFontColor('#4a6177').setFontStyle('italic');
+  sheet.setRowHeights(10,2,25);
+}
+
+function journalSignal_(row) {
+  const state=row.entryState;
+  if(row.closed||!state||state.status!=='pending')return null;
+  const p=state.plan;
+  const id=row.item.symbol+'|'+state.id;
+  return [new Date(p.openedAt),row.item.symbol,p.timeframe,p.side>0?'BUY NOW':'SELL NOW',p.entry,p.sl,p.tp1,p.tp2,
+    row.score,row.reason,'AWAITING ENTRY','','','',state.source,'',new Date(p.validUntil),state.instrument,row.item.group,
+    id,new Date(p.openedAt),p.entry,''];
+}
+
+function journalSourceKey_(source,instrument,tf) {
+  return [source,instrument,tf].join('|');
+}
+
+function journalUpdate_(record,candles,now) {
+  const next=record.slice();
+  const phase=record[10];
+  if(phase!=='AWAITING ENTRY'&&phase!=='OPEN')return next;
+  const signalTime=+record[0], validUntil=+record[16];
+  let fillTime=record[15]?+record[15]:null;
+  let checked=+record[20]||signalTime, last=record[21];
+  const side=record[3]==='BUY NOW'?1:-1, entry=record[4], stop=record[5], tp1=record[6], tp2=record[7];
+  const interval=TF_MINUTES[record[2]]*MINUTE, risk=Math.abs(entry-stop);
+  const continuous=record[18]==='Crypto'||record[1]==='PAXGUSDT';
+  const finish=(status,at,result)=>{
+    next[10]=status;next[11]=result;next[12]=new Date(at);next[13]=(at-signalTime)/3600000;
+  };
+  if(!candles?.length){next[22]='Original feed unavailable';return next;}
+  next[22]='';
+  for(const bar of candles){
+    if(bar.closeTime<=checked||bar.closeTime>now)continue;
+    const deadline=fillTime?fillTime+48*3600000:validUntil;
+    if(bar.closeTime>deadline)break;
+    if(continuous&&bar.closeTime-checked>interval+1000){
+      next[22]='Missing closed candles from original feed';break;
+    }
+    checked=bar.closeTime;
+    last=bar.close;
+    const newlyFilled=!fillTime;
+    if(newlyFilled){
+      if(bar.low>entry||bar.high<entry)continue;
+      fillTime=bar.closeTime;
+      next[10]='OPEN';next[15]=new Date(fillTime);
+    }
+    const hitSL=side>0?bar.low<=stop:bar.high>=stop;
+    const hitTP2=side>0?bar.high>=tp2:bar.low<=tp2;
+    const hitTP1=side>0?bar.high>=tp1:bar.low<=tp1;
+    if(hitSL){finish('SL HIT',bar.closeTime,-1);break;}
+    if(!newlyFilled&&hitTP2){finish('TP2 HIT',bar.closeTime,2.5);break;}
+    if(!newlyFilled&&hitTP1){finish('TP1 HIT',bar.closeTime,1.5);break;}
+  }
+  next[20]=new Date(checked);
+  next[21]=last;
+  if(next[10]!=='AWAITING ENTRY'&&next[10]!=='OPEN')return next;
+  const deadline=fillTime?fillTime+48*3600000:validUntil;
+  if(now<deadline||next[22])return next;
+  if(continuous&&checked<deadline){
+    next[22]='Waiting for closed candle at cutoff';
+    return next;
+  }
+  if(!fillTime)finish('ENTRY EXPIRED',deadline,'');
+  else if(risk>0&&Number.isFinite(last))finish('EXPIRED (48h)',deadline,side*(last-entry)/risk);
+  return next;
+}
+
+function journalStats_(records) {
+  const closed=records.filter(row=>Number.isFinite(row[11]));
+  const aggregate=rows=>{
+    const scored=rows.filter(row=>Number.isFinite(row[11]));
+    const totalR=scored.reduce((sum,row)=>sum+row[11],0);
+    return {total:rows.length,closed:scored.length,win_rate:scored.length?scored.filter(row=>row[11]>0).length/scored.length:null,
+      avg_r:scored.length?totalR/scored.length:null,total_r:totalR};
+  };
+  const bySymbol=new Map();
+  closed.forEach(row=>bySymbol.set(row[1],(bySymbol.get(row[1])||0)+row[11]));
+  const ranked=[...bySymbol].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+  const pair=entry=>entry?{symbol:entry[0],total_r:entry[1]}:null;
+  return {...aggregate(records),open:records.filter(row=>['OPEN','AWAITING ENTRY'].includes(row[10])).length,
+    unfilled:records.filter(row=>row[10]==='ENTRY EXPIRED').length,best:pair(ranked[0]),worst:pair(ranked[ranked.length-1]),
+    by_timeframe:BASE_TFS.map(tf=>({timeframe:tf,...aggregate(records.filter(row=>row[2]===tf))}))};
+}
+
+function writeJournalSummary_(sheet,stats) {
+  const defaultMissing=value=>value??'—';
+  header_(sheet.getRange('A5:G5')).setValues([['Signals','Open','Completed','Win Rate','Avg R','Total R','Unfilled']]);
+  sheet.getRange('A6:G6').setValues([[stats.total,stats.open,stats.closed,defaultMissing(stats.win_rate),
+    defaultMissing(stats.avg_r),stats.total_r,stats.unfilled]]).setBackground('#e5f3ed').setFontWeight('bold');
+  sheet.getRange('D6').setNumberFormat('0.0%');
+  sheet.getRange('E6:F6').setNumberFormat('0.00');
+  sheet.getRange('A8:D9').setValues([['Best by total R',stats.best?.symbol||'—',stats.best?.total_r??'—',''],
+    ['Worst by total R',stats.worst?.symbol||'—',stats.worst?.total_r??'—','']]);
+  sheet.getRange('C8:C9').setNumberFormat('0.00');
+  header_(sheet.getRange('H5:M5')).setValues([['TF','Signals','Completed','Win Rate','Avg R','Total R']]);
+  sheet.getRange('H6:M8').setValues(stats.by_timeframe.map(r=>[r.timeframe,r.total,r.closed,
+    defaultMissing(r.win_rate),defaultMissing(r.avg_r),r.total_r]));
+  sheet.getRange('K6:K8').setNumberFormat('0.0%');
+  sheet.getRange('L6:M8').setNumberFormat('0.00');
+}
+
+function journalTick_(book,rows,tasks,options,start) {
+  const sheet=journalSheet_(book);
+  const rowCount=Math.max(0,sheet.getLastRow()-JOURNAL_HEADER_ROW);
+  const first=JOURNAL_HEADER_ROW+1;
+  const existing=rowCount?sheet.getRange(first,1,rowCount,JOURNAL_COLUMNS.length).getValues():[];
+  const known=new Set(existing.map(r=>r[19]).filter(Boolean));
+  const created=[];
+  for(const row of rows){
+    const r=journalSignal_(row);
+    if(r&&!known.has(r[19])){known.add(r[19]);created.push(r);}
+  }
+  // Save newly created trades before looking up older open positions.
+  if(created.length){
+    const row=first+rowCount;
+    if(row+created.length-1>sheet.getMaxRows())sheet.insertRowsAfter(sheet.getMaxRows(),row+created.length-1-sheet.getMaxRows());
+    sheet.getRange(row,1,created.length,JOURNAL_COLUMNS.length).setValues(created);
+    [1,13,16,17,21].forEach(col=>sheet.getRange(row,col,created.length,1).setNumberFormat('yyyy-mm-dd hh:mm'));
+    [5,6,7,8,22].forEach(col=>sheet.getRange(row,col,created.length,1)
+      .setNumberFormat('[>=1]0.0000;[>=0.0001]0.00000;0.00000000'));
+    [12,14].forEach(col=>sheet.getRange(row,col,created.length,1).setNumberFormat('0.00'));
+    SpreadsheetApp.flush();
+  }
+  const prices=new Map();
+  tasks.forEach(t=>{
+    const r=t.result;
+    if(r?.quarter?.length)prices.set(journalSourceKey_(r.source,r.instrument,r.tf),r.quarter);
+  });
+  const open=existing.map((record,index)=>({record,index})).filter(({record:r})=>
+    r[19]&&['OPEN','AWAITING ENTRY'].includes(r[10]));
+  const absent=new Map();
+  const now=start;
+  for(const {record:r} of open){
+    const [source,instrument,tf]=[r[14],r[17],r[2]];
+    const key=journalSourceKey_(source,instrument,tf);
+    if(prices.has(key)||absent.has(key)||!BASE_TFS.includes(tf)||
+      !SOURCES.concat(['Yahoo','Yahoo 2','Twelve Data']).includes(source)||
+      !/^[A-Z0-9.=/\-]{1,28}$/.test(instrument)||(source==='Twelve Data'&&!options.twelveKey))continue;
+    absent.set(key,{key,source,tf,group:r[18],request:marketUrl_(instrument,source,tf,now,options)});
+  }
+  fetchBatches_([...absent.values()],(job,response,issue)=>{
+    try{prices.set(job.key,candleRows_(json_(response,issue),job.source,job.tf,now,{group:job.group}));}
+    catch(e){console.log('Journal original feed unavailable: '+safeMarketError_(e,options));}
+  },start+255000);
+  const changed=[];
+  for(const {record,index} of open){
+    const key=journalSourceKey_(record[14],record[17],record[2]);
+    const updated=journalUpdate_(record,prices.get(key),now);
+    if(updated.some((value,i)=>value instanceof Date ? +value!==+record[i] : value!==record[i])){
+      existing[index]=updated;changed.push(index);
+    }
+  }
+  // Update consecutive changed rows together and leave historic rows intact.
+  for(let a=0;a<changed.length;){
+    let b=a+1;
+    while(b<changed.length&&changed[b]===changed[b-1]+1)b++;
+    const at=changed[a],end=changed[b-1]+1;
+    sheet.getRange(first+at,11,end-at,JOURNAL_COLUMNS.length-10).setValues(existing.slice(at,end).map(row=>row.slice(10)));
+    a=b;
+  }
+  const stats=journalStats_(existing.concat(created).filter(r=>r[19]));
+  writeJournalSummary_(sheet,stats);
+  return stats;
+}
+
+function renderJournalDashboard_(book) {
+  const sheet=book.getSheetByName('Dashboard');
+  if(sheet.getRange('A47').getValue()!=='SIGNAL JOURNAL'){
+    dashboardBand_(sheet,'A47:F47','SIGNAL JOURNAL');
+    header_(sheet.getRange('A48:F48')).setValues([['Signals','Open','Closed','Win Rate','Avg R','Total R']]);
+    sheet.getRange('A49:F49').setFormulas([['=Journal!A6','=Journal!B6','=Journal!C6','=Journal!D6','=Journal!E6','=Journal!F6']])
+      .setBackground('#e5f3ed').setFontWeight('bold');
+    sheet.getRange('D49').setNumberFormat('0.0%');
+    sheet.getRange('E49:F49').setNumberFormat('0.00');
+    sheet.getRange('A51:C52').setFormulas([['=Journal!A8','=Journal!B8','=Journal!C8'],
+      ['=Journal!A9','=Journal!B9','=Journal!C9']]);
+    sheet.getRange('C51:C52').setNumberFormat('0.00');
+    header_(sheet.getRange('A54:F54')).setValues([['TF','Signals','Closed','Win Rate','Avg R','Total R']]);
+    sheet.getRange('A55:F57').setFormulas([6,7,8].map(row=>['H','I','J','K','L','M'].map(col=>'=Journal!'+col+row)));
+    sheet.getRange('D55:D57').setNumberFormat('0.0%');
+    sheet.getRange('E55:F57').setNumberFormat('0.00');
+    sheet.setRowHeights(47,11,29);
+  }
+}
+
+function journalSummaryJson_(book) {
+  const sheet=book.getSheetByName('Journal');
+  if(!sheet||sheet.getRange(JOURNAL_HEADER_ROW,1).getValue()!==JOURNAL_COLUMNS[0])return null;
+  const cells=sheet.getRange('A5:M9').getValues();
+  const totals=cells[1];
+  const numeric=value=>Number.isFinite(value)?value:null;
+  const symbolResult=row=>row[1]&&Number.isFinite(row[2])?{symbol:row[1],total_r:row[2]}:null;
+  return {total:numeric(totals[0]),open:numeric(totals[1]),closed:numeric(totals[2]),
+    win_rate:numeric(totals[3]),avg_r:numeric(totals[4]),total_r:numeric(totals[5]),unfilled:numeric(totals[6]),
+    best:symbolResult(cells[3]),worst:symbolResult(cells[4]),
+    by_timeframe:cells.slice(1,4).map(row=>({timeframe:row[7],total:numeric(row[8]),closed:numeric(row[9]),
+      win_rate:numeric(row[10]),avg_r:numeric(row[11]),total_r:numeric(row[12])}))};
+}
+
+function installBacktest() {
+  const book=book_();
+  installEntryToggle_(book);
+  getBacktestSheet_(book);
+  SpreadsheetApp.flush();
+  onOpen();
+}
+
+function installEntryToggle_(book) {
+  const sheet=book.getSheetByName('Watchlist');
+  const header=sheet.getRange('E1');
+  if(header.getValue()==='Enabled for entries')return;
+  if(sheet.getLastColumn()>=5)throw new Error('Watchlist column E is in use. Entry switch was not written.');
+  const count=sheet.getLastRow()-1;
+  if(count>0){
+    const cells=sheet.getRange(2,5,count,1);
+    cells.insertCheckboxes();
+    cells.setValues(Array.from({length:count},()=>[true]));
+  }
+  header_(header).setValue('Enabled for entries');
+  sheet.getRange(2,5,sheet.getMaxRows()-1,1)
+    .setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
+  sheet.setColumnWidth(5,162);
+}
+
+function backtestRequest_(job,asOf) {
+  const instrument=job.instrument==='TONUSDT'?'GRAMUSDT':job.instrument;
+  const spot=encodeURIComponent(instrument);
+  const pair=encodeURIComponent(instrument.replace(/-?USDT$/,'-USDT'));
+  const tf=job.tf, end=job.cursor||asOf;
+  if(job.source==='Binance')return req_('https://data-api.binance.vision/api/v3/klines?symbol='+spot+
+    '&interval='+tf+'&limit='+Math.min(1000,job.wanted-job.rows.size+2)+'&endTime='+end);
+  if(job.source==='KuCoin'){
+    const span=TF_MINUTES[tf]*MINUTE;
+    const interval={'15m':'15min','30m':'30min','1h':'1hour','2h':'2hour','4h':'4hour'}[tf];
+    const limit=Math.min(1490,job.wanted-job.rows.size+110);
+    return req_('https://api.kucoin.com/api/v1/market/candles?symbol='+pair+'&type='+interval+
+      '&startAt='+Math.floor((end-limit*span)/1000)+'&endAt='+Math.floor(end/1000));
+  }
+  return req_('https://www.okx.com/api/v5/market/candles?instId='+pair+'&bar='+tf.replace('h','H')+
+    '&limit=300'+(job.cursor?'&after='+job.cursor:''));
+}
+
+function backtestHistory_(definitions,asOf,deadline) {
+  const jobs=definitions.map(def=>({...def,cursor:0,rows:new Map(),error:''}));
+  for(let page=0;page<7;page++){
+    const pending=jobs.filter(job=>!job.error&&job.rows.size<job.wanted);
+    if(!pending.length||Date.now()>deadline)break;
+    const batch=pending.map(job=>({job,request:backtestRequest_(job,asOf)}));
+    fetchBatches_(batch,({job},response,issue)=>{
+      try{
+        const rows=candleRows_(json_(response,issue),job.source,job.tf,asOf,{group:'Crypto'});
+        if(!rows.length)throw new Error('No closed candles');
+        const before=job.rows.size;
+        rows.forEach(row=>job.rows.set(row.time,row));
+        if(job.rows.size===before)throw new Error('History cursor did not advance');
+        job.cursor=rows[0].time-1;
+      }catch(error){job.error=String(error.message).slice(0,105);}
+    },deadline);
+  }
+  return jobs.map(job=>({...job,candles:[...job.rows.values()].sort((a,b)=>a.time-b.time).slice(-job.wanted)}));
+}
+
+function backtestSeries_(candles,settings) {
+  const closes=candles.map(c=>c.close);
+  const fast=ema_(closes,settings.fast), slow=ema_(closes,settings.slow), e200=ema_(closes,200);
+  let gain=0,loss=0,atr=0,cross=null;
+  return candles.map((c,i)=>{
+    if(i){
+      const change=c.close-candles[i-1].close;
+      const up=Math.max(0,change), down=Math.max(0,-change);
+      const range=Math.max(c.high-c.low,Math.abs(c.high-candles[i-1].close),Math.abs(c.low-candles[i-1].close));
+      if(i<=14){gain+=up/14;loss+=down/14;atr+=range/14;}
+      else {gain+=(up-gain)/14;loss+=(down-loss)/14;atr+=(range-atr)/14;}
+    }
+    if(i&&slow[i-1]!==null){
+      if(fast[i]>slow[i]&&fast[i-1]<=slow[i-1])cross={side:'Bullish',time:c.time,index:i};
+      else if(fast[i]<slow[i]&&fast[i-1]>=slow[i-1])cross={side:'Bearish',time:c.time,index:i};
+    }
+    const rsi=loss===0?(gain===0?50:100):100-100/(1+gain/loss);
+    const trend=fast[i]!==null&&slow[i]!==null?fast[i]>slow[i]:null;
+    return {price:c.close,closeTime:c.closeTime,fast:fast[i],e200:e200[i],atr,rsi,trend,
+      entryCross:cross&&i-cross.index<=2?{side:cross.side,time:cross.time,age:i-cross.index}:null,
+      entryGap:slow[i]>0?(fast[i]-slow[i])/slow[i]:null,
+      entryPrevGap:i&&slow[i-1]>0?(fast[i-1]-slow[i-1])/slow[i-1]:null};
+  });
+}
+
+function backtestTrendCursor_(trend,maxAge=Infinity) {
+  let cursor=-1;
+  return time=>{
+    while(cursor+1<trend.length&&trend[cursor+1].closeTime<=time)cursor++;
+    return cursor<0||time-trend[cursor].closeTime>maxAge?null:trend[cursor].trend;
+  };
+}
+
+function replayBacktest_(item,source,tf,base,higher,btc,settings,htf,btcHtf) {
+  const series=backtestSeries_(base,settings);
+  const market=backtestTrendCursor_(backtestSeries_(higher,settings),2*TF_MINUTES[htf]*MINUTE);
+  const anchor=backtestTrendCursor_(backtestSeries_(btc,settings),2*TF_MINUTES[btcHtf]*MINUTE);
+  const from=series.length-1000, first=series[from];
+  if(from<Math.max(200,settings.slow)||!first||market(first.closeTime)===null||
+    (item.symbol!=='BTCUSDT'&&anchor(first.closeTime)===null))
+    throw new Error('Insufficient warm-up before the 1,000-candle window');
+  const outcomes=[], open=[];
+  let state=null, unfilled=0, unresolved=0;
+  for(let i=from;i<series.length;i++){
+    const c=base[i], now=c.closeTime;
+    for(let k=open.length-1;k>=0;k--){
+      const updated=journalUpdate_(open[k],[c],now);
+      if(['OPEN','AWAITING ENTRY'].includes(updated[10]))open[k]=updated;
+      else{
+        if(Number.isFinite(updated[11]))outcomes.push([+updated[12],updated[11]]);
+        else if(updated[10]==='ENTRY EXPIRED')unfilled++;
+        open.splice(k,1);
+      }
+    }
+    const row={...series[i],item:{...item,entriesEnabled:true},source,tf,instrument:item.symbol,
+      hourUp:market(now),closed:false,entryCandles:base.slice(i-9,i+1),score:0,reason:''};
+    const wasId=state?.id;
+    const out=advanceEntry_(row,{hourUp:anchor(now)},state,{valid:false},new Map(),now);
+    state=out.state;
+    if(state?.status==='pending'&&state.id!==wasId){
+      row.entryState=state;
+      const record=journalSignal_(row);
+      if(record)open.push(record);
+    }
+  }
+  unresolved=open.length;
+  return {outcomes,unfilled,unresolved};
+}
+
+function backtestStats_(outcomes) {
+  const rows=outcomes.slice().sort((a,b)=>a[0]-b[0]);
+  let totalR=0, wins=0, grossWins=0, grossLoss=0, streak=0, maxStreak=0;
+  rows.forEach(([,r])=>{
+    totalR+=r;
+    if(r>0){wins++;grossWins+=r;}
+    if(r<0){grossLoss-=r;streak++;maxStreak=Math.max(streak,maxStreak);}
+    else streak=0;
+  });
+  return {trades:rows.length,win_rate:rows.length?wins/rows.length:'—',avg_r:rows.length?totalR/rows.length:'—',
+    total_r:totalR,max_loss_streak:maxStreak,
+    profit_factor:grossLoss?grossWins/grossLoss:grossWins?'∞':'—'};
+}
+
+function getBacktestSheet_(book) {
+  const sheet=getSheet_(book,'Backtest');
+  if(sheet.getRange('A9').getValue()===BACKTEST_HEADERS[0])return sheet;
+  if(sheet.getLastRow())throw new Error('Existing Backtest has another layout. No rows were overwritten.');
+  sheet.setFrozenRows(9);
+  sheet.setFrozenColumns(1);
+  sheet.setHiddenGridlines(true);
+  sheet.setTabColor('#24624f');
+  sheet.getRange('A1').setValue('TradeRiDE Crypto Backtest').setFontSize(16).setFontWeight('bold').setFontColor(NAVY);
+  sheet.getRange('A2').setValue('Run the backtest from EMA Scanner.');
+  sheet.getRange('A7').setValue('Latest 1,000 closed candles per symbol. Warm-up excluded. SL first on a shared candle. Open and unfilled entries are excluded from results.');
+  sheet.getRange('A7').setFontColor('#526881');
+  header_(sheet.getRange('A4:H4')).setValues([['Symbols','Completed','Win Rate','Avg R','Total R','Max Loss Streak','Profit Factor','Skipped']]);
+  header_(sheet.getRange(9,1,1,BACKTEST_HEADERS.length)).setValues([BACKTEST_HEADERS]).setWrap(true);
+  sheet.setRowHeight(9,34);
+  [152,88,88,110,92,140,114,100,145,115,102,420,120].forEach((w,i)=>sheet.setColumnWidth(i+1,w));
+  sheet.hideColumns(13);
+  const pf=sheet.getRange('J10:J');
+  sheet.setConditionalFormatRules([
+    SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThan(1.3).setBackground('#b8efcf').setRanges([pf]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('∞').setBackground('#b8efcf').setRanges([pf]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(1).setBackground('#ffd9da').setRanges([pf]).build()
+  ]);
+  return sheet;
+}
+
+function backtestSettings_(book,props) {
+  const live=readOptions_(book), cached=props.getProperties();
+  const btc=backtestCachedFeed_(cached,'BTCUSDT');
+  const symbols=watchlist_(book).filter(item=>item.group==='Crypto').map(item=>{
+    return {symbol:item.symbol,...backtestCachedFeed_(cached,item.symbol)};
+  });
+  return {asOf:Date.now(),next:0,symbols,btc,options:{fast:live.fast,slow:live.slow}};
+}
+
+function backtestCachedFeed_(cached,symbol) {
+  try {
+    const hit=JSON.parse(cached['DASH_TF_'+symbol]||'null');
+    if(hit&&SOURCES.includes(hit.source)&&BASE_TFS.includes(hit.tf))return {source:hit.source,tf:hit.tf};
+  } catch(error){console.log('Ignoring unreadable timeframe cache for '+symbol);}
+  return {source:'',tf:''};
+}
+
+function backtestBtcHistory_(ready,job,deadline) {
+  const alts=ready.filter(item=>item.higher&&item.symbol!=='BTCUSDT');
+  if(!alts.length)return null;
+  const from=Math.min(...alts.map(item=>item.base[item.base.length-1000].closeTime));
+  const base=job.btc||{};
+  const tf=({'15m':'1h','30m':'2h','1h':'4h'})[base.tf]||'1h';
+  const order=[base.source,...SOURCES.filter(source=>source!==base.source)].filter(Boolean);
+  for(const interval of tf==='2h'?['2h','4h']:[tf]){
+    const need=Math.ceil((job.asOf-from)/(TF_MINUTES[interval]*MINUTE))+job.options.slow+15;
+    for(const source of order){
+      if(Date.now()>deadline)return null;
+      const [history]=backtestHistory_([{source,tf:interval,instrument:'BTCUSDT',wanted:Math.max(360,need)}],job.asOf,deadline);
+      const first=backtestSeries_(history.candles,job.options).find(mark=>mark.trend!==null);
+      if(first&&first.closeTime<=from)return {candles:history.candles,tf:interval};
+    }
+  }
+  return null;
+}
+
+function backtestBatch_(items,job,deadline) {
+  const sourceOrder=s=>/^(XMR|KAS|MNT)USDT$/.test(s)?['KuCoin','OKX']:SOURCES;
+  const todo=items.map(item=>{
+    const sources=sourceOrder(item.symbol);
+    const order=[item.source,...sources.filter(s=>s!==item.source)].filter(Boolean);
+    const chain=(item.tf?[item.tf]:BASE_TFS).flatMap(tf=>order.map(source=>({tf,source})));
+    return {...item,chain,base:null,error:''};
+  });
+  const needed=1000+Math.max(200,job.options.slow);
+  const attempts=Math.max(1,...todo.map(item=>item.chain.length));
+  for(let cursor=0;cursor<attempts;cursor++){
+    const pending=todo.filter(item=>!item.base&&item.chain[cursor]);
+    if(!pending.length||Date.now()>deadline)break;
+    const histories=backtestHistory_(pending.map(item=>({...item.chain[cursor],instrument:item.symbol,wanted:Math.max(1275,needed+20)})),job.asOf,deadline);
+    histories.forEach((r,i)=>{
+      const item=pending[i], recent=r.candles[r.candles.length-1];
+      if(!recent||r.candles.length<needed||job.asOf-recent.closeTime>2*TF_MINUTES[r.tf]*MINUTE){
+        item.error=r.source+' '+r.tf+' · '+(r.error||(!recent||r.candles.length<needed?r.candles.length+' closed candles; need '+needed:'stale candles'));
+      }else{item.base=r.candles;item.tf=r.tf;item.source=r.source;item.htf=({'15m':'1h','30m':'2h','1h':'4h'})[item.tf];}
+    });
+  }
+  const ready=todo.filter(item=>item.base);
+  const addHigher=(subset,tfFor)=>{
+    if(!subset.length)return;
+    const series=backtestHistory_(subset.map(item=>({source:item.source,tf:tfFor(item),instrument:item.symbol,wanted:720})),job.asOf,deadline);
+    series.forEach((r,i)=>{
+      const item=subset[i];
+      if(r.candles.length>=job.options.slow+Math.ceil(1000*TF_MINUTES[item.tf]/TF_MINUTES[r.tf])){
+        item.higher=r.candles;item.htf=r.tf;
+      } else item.error=r.source+' '+r.tf+' · insufficient HTF history';
+    });
+  };
+  addHigher(ready,item=>item.htf);
+  addHigher(ready.filter(item=>!item.higher&&item.tf==='30m'),()=> '4h');
+  const btc=backtestBtcHistory_(ready,job,deadline);
+  return todo.map(item=>{
+    const failed=note=>[item.symbol,item.tf||'—',item.htf||'—',item.source||'—','','','','','','','','SKIPPED · '+note,''];
+    if(!item.base||!item.higher)return failed(item.error||'Insufficient closed-candle history');
+    const btcSeries=item.symbol==='BTCUSDT'?item.higher:btc?.candles;
+    if(!btcSeries)return failed('BTC confirmation history unavailable');
+    try{
+      const result=replayBacktest_({symbol:item.symbol,group:'Crypto'},item.source,item.tf,item.base,item.higher,btcSeries,
+        job.options,item.htf,item.symbol==='BTCUSDT'?item.htf:btc.tf);
+      const s=backtestStats_(result.outcomes), status='OK'+(result.unresolved?' · '+result.unresolved+' open':'')+
+        (result.unfilled?' · '+result.unfilled+' unfilled':'');
+      return [item.symbol,item.tf,item.htf,item.source,s.trades,s.win_rate,s.avg_r,s.total_r,s.max_loss_streak,
+        s.profit_factor,1000,status,JSON.stringify(result.outcomes)];
+    }catch(error){return failed(error.message);}
+  });
+}
+
+function runBacktest() {
+  const lock=LockService.getDocumentLock();
+  if(!lock.tryLock(1000)){console.log('Backtest or setup is already running');return;}
+  try {
+    const start=Date.now(), deadline=start+235000;
+    const book=book_(), props=PropertiesService.getScriptProperties();
+    installEntryToggle_(book);
+    const sheet=getBacktestSheet_(book);
+    let job;
+    try{job=JSON.parse(props.getProperty(BACKTEST_JOB_KEY)||'null');}catch(error){job=null;}
+    if(!job||job.next>=job.symbols.length){
+      job=backtestSettings_(book,props);
+      if(sheet.getLastRow()>=10)sheet.getRange(10,1,sheet.getLastRow()-9,BACKTEST_HEADERS.length).clearContent();
+      props.setProperty(BACKTEST_JOB_KEY,JSON.stringify(job));
+    }
+    const total=job.symbols.length;
+    while(job.next<total&&Date.now()<deadline-12000){
+      const items=job.symbols.slice(job.next,job.next+6);
+      const rows=backtestBatch_(items,job,deadline);
+      if(Date.now()>deadline&&rows.some(row=>!backtestPassed_(row)))break;
+      const startRow=10+job.next;
+      sheet.getRange(startRow,1,rows.length,BACKTEST_HEADERS.length).setValues(rows);
+      sheet.getRange(startRow,6,rows.length,1).setNumberFormat('0.0%');
+      sheet.getRange(startRow,7,rows.length,2).setNumberFormat('0.00');
+      sheet.getRange(startRow,10,rows.length,1).setNumberFormat('0.00');
+      SpreadsheetApp.flush();
+      job.next+=rows.length;
+      props.setProperty(BACKTEST_JOB_KEY,JSON.stringify(job));
+    }
+    const records=job.next?sheet.getRange(10,1,job.next,BACKTEST_HEADERS.length).getValues():[];
+    const tested=records.filter(backtestPassed_);
+    const stats=backtestStats_(tested.flatMap(r=>JSON.parse(r[12]||'[]')));
+    sheet.getRange('A5:H5').setValues([[tested.length,stats.trades,stats.win_rate,stats.avg_r,stats.total_r,
+      stats.max_loss_streak,stats.profit_factor,records.length-tested.length]]).setFontWeight('bold').setBackground('#e5f3ed');
+    sheet.getRange('C5').setNumberFormat('0.0%');
+    sheet.getRange('D5:E5').setNumberFormat('0.00');
+    sheet.getRange('G5').setNumberFormat('0.00');
+    const message=(job.next<total?'Paused; run again to resume ':'Complete ')+job.next+' / '+total+' symbols as of '+ist_(job.asOf);
+    sheet.getRange('A2').setValue(message);
+    console.log('BACKTEST '+message+'; '+stats.trades+' closed trades; '+(records.length-tested.length)+' skipped; '+
+      ((Date.now()-start)/1000).toFixed(1)+'s');
+    book.toast(message,'TradeRiDE Backtest');
+  }finally{lock.releaseLock();}
+}
+
+function backtestPassed_(row) {
+  return row[10]===1000&&(row[11]==='OK'||String(row[11]).startsWith('OK · '));
+}
+
+function readFear_() {
+  const url = 'https://api.alternative.me/fng/?limit=7';
+  try {
+    const data = json_(UrlFetchApp.fetch(url,req_(url)),'').data;
+    if (!data || !data.length) throw new Error('index missing');
+    return {value:Number(data[0].value),label:data[0].value_classification,series:data.slice().reverse().map(d => Number(d.value))};
+  } catch(error) { return {error:'Fear & Greed unavailable: ' + error.message}; }
+}
+
+function dashboardBand_(sheet,range,text,color) {
+  const row = sheet.getRange(range).merge();
+  row.setValue(text).setBackground(color||NAVY).setFontColor('#ffffff').setFontWeight('bold').setFontSize(14);
+  return row;
+}
+
+function scanStatus_() {
+  const handlers = new Set(ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction()));
+  return 'AUTO SCAN ' + (handlers.has('runScan')?'ON · 15m':'OFF') + '   |   NEWS ' + (handlers.has('refreshNews')?'ON · 30m':'OFF');
+}
+
+function showSchedule_(book) {
+  book.getSheetByName('Dashboard').getRange('A4').setValue(scanStatus_());
+}
+
+function writeDashboard_(book,rows,btc,errors,start,options,fear) {
+  const sheet = book.getSheetByName('Dashboard');
+  sheet.getRange('A1:N45').breakApart().clear();
+  sheet.setHiddenGridlines(true);
+  [122,108,104,151,226,132].forEach((width,i)=>sheet.setColumnWidth(i+1,width));
+  sheet.setRowHeights(1,45,29);
+  sheet.getRange('A1:F45').setBackground('#f0f5fc').setFontFamily('Arial').setFontSize(12).setVerticalAlignment('middle');
+  dashboardBand_(sheet,'A1:F1','MARKET DASHBOARD').setFontSize(23);
+  sheet.setRowHeight(1,48);
+  dashboardBand_(sheet,'A2:F2','Last update  ' + ist_(start),'#26466e');
+  dashboardBand_(sheet,'A3:F3','Scan in progress','#26466e');
+  dashboardBand_(sheet,'A4:F4',scanStatus_(),'#26466e');
+  dashboardBand_(sheet,'A5:C5','CRYPTO FEAR & GREED');
+  dashboardBand_(sheet,'D5:F5','BTC MARKET MOOD');
+  const fearBlock=sheet.getRange('A6:C6').merge().setFontSize(20).setFontWeight('bold');
+  sheet.setRowHeight(6,42);
+  if (!fear.error) {
+    const v=fear.value;
+    fearBlock.setValue(v + '  ·  ' + fear.label).setBackground(v<25?'#ff808b':v<45?'#ffb066':v<56?'#ffdf6a':v<76?'#acf097':'#25da72');
+    sheet.getRange(6,8,1,fear.series.length).setValues([fear.series]).setNumberFormat(';;;');
+    sheet.getRange('A7:C7').merge().setFormula('=SPARKLINE(H6:N6,{"color","#1b6d78";"linewidth",2})');
+  } else fearBlock.setValue('Unavailable').setNote(fear.error);
+  sheet.getRange('D6:F6').merge().setValue(btc ? btc.tf+': '+(btc.up?TREND_UP:TREND_DOWN)+'   ·   '+
+    (btc.htf||'HTF')+': '+(btc.hourUp===null?'—':btc.hourUp?TREND_UP:TREND_DOWN) : 'BTC data unavailable').setFontWeight('bold');
+  sheet.getRange('D7:F7').merge().setValue(btc?'Score: '+btc.score+'/100':'Score: —').setFontWeight('bold');
+  const entry=entryCounts_(rows);
+  dashboardBand_(sheet,'A8:F8','Entry · BUY NOW '+entry.buy+'  |  SELL NOW '+entry.sell+'  |  GET READY '+entry.ready,'#24624f').setFontSize(11);
+  const tally = predicate => rows.filter(r=>!r.closed && predicate(r)).length;
+  sheet.getRange('A9:F9').setValues([['Bullish','Bearish','Strong Buy','Buy','Sell','Errors']]);
+  header_(sheet.getRange('A9:F9')).setHorizontalAlignment('center');
+  sheet.getRange('A10:F10').setValues([[tally(r=>r.up),tally(r=>!r.up),tally(r=>r.action===ACTIONS[0]),
+    tally(r=>r.action===ACTIONS[1]),tally(r=>r.action===ACTIONS[4]),errors.length]])
+    .setFontWeight('bold').setFontSize(20).setHorizontalAlignment('center')
+    .setBackgrounds([['#acefc6','#ffd9da','#00e676','#acefc6','#ffd9da','#ffe0a4']]);
+  dashboardBand_(sheet,'A12:F12','🔥 TOP 5 SETUPS');
+  const ranked = rows.filter(r=>r.action && r.action!==ACTIONS[3] && r.action!==ACTIONS[4]).slice(0,5);
+  dashboardTable_(sheet,13,ranked);
+  dashboardBand_(sheet,'A20:F20','⛔ AVOID / SELL');
+  dashboardTable_(sheet,21,rows.filter(r=>r.action===ACTIONS[3] || r.action===ACTIONS[4]).slice(-5).reverse());
+  dashboardBand_(sheet,'A28:F28','GOLD & FOREX');
+  const metalOrder=['XAUUSD','XAGUSD','PAXGUSDT','GC=F'];
+  const priority=r=>metalOrder.includes(r.item.symbol)?metalOrder.indexOf(r.item.symbol):metalOrder.length;
+  dashboardTable_(sheet,29,rows.filter(r=>['Gold','Forex'].includes(r.item.group)).sort((a,b)=>priority(a)-priority(b)||b.score-a.score).slice(0,9));
+  dashboardBand_(sheet,'A40:F40','LATEST HEADLINES');
+  for(let i=0;i<5;i++) sheet.getRange(41+i,1,1,6).merge();
+  renderNewsDashboard_(book);
+  sheet.getRange('A12').setNote(LOGIC);
+  sheet.setFrozenRows(1);
+}
+
+function dashboardTable_(sheet,at,rows) {
+  header_(sheet.getRange(at,1,1,6)).setWrap(true).setValues([['Symbol','Price','Score / bar','Action','Reason','Suggested SL']]);
+  if (!rows.length) { sheet.getRange(at+1,1).setValue('No matches'); return; }
+  const n=rows.length;
+  sheet.getRange(at+1,1,n,6).setValues(rows.map(r=>[r.item.symbol+' · '+r.tf,r.price,r.score,r.closed?'⏸ MARKET CLOSED':r.action,
+    r.proxy?r.proxy+' · '+r.reason:r.reason,r.stop]))
+    .setBackgrounds(rows.map(r=>Array(6).fill(COLORS[ACTIONS.indexOf(r.action)])));
+  [2,6].forEach(col=>sheet.getRange(at+1,col,n,1).setNumberFormat('[>=1]0.00;[>=0.0001]0.00000;0.00000000'));
+  sheet.getRange(at+1,3,n,1).setHorizontalAlignment('center').setFontWeight('bold')
+    .setNumberFormats(rows.map(r=>['0"' + ' ' + '▰'.repeat(Math.round((Number(r.score)||0)/20)) + '"']));
+  sheet.getRange(at+1,4,n,2).setWrap(true);
+  sheet.setRowHeights(at+1,n,41);
+}
+
+function tags_(title,symbols) {
+  const found=[];
+  symbols.forEach(symbol=>{
+    const base=symbol.replace(/USDT$/,'').replace(/\.NS$/,'');
+    const ix=CRYPTO.indexOf(base);
+    const alias=ix>=0?ALIASES[ix]:(symbol==='PAXGUSDT'?'PAX Gold':null);
+    const quote=word=>word.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&');
+    if (new RegExp('(?:^|[^A-Za-z0-9])'+quote(base)+'(?![A-Za-z0-9])').test(title) ||
+        (alias && new RegExp('(?:^|[^A-Za-z0-9])'+quote(alias)+'(?![A-Za-z0-9])','i').test(title))) found.push(base);
+  });
+  return [...new Set(found)].join(', ');
+}
+
+function linkFormula_(url,title) {
+  const clean = value => String(value).replace(/"/g,'""').replace(/[\r\n]+/g,' ');
+  return /^https?:\/\//i.test(url) ? '=HYPERLINK("' + clean(url) + '","' + clean(title) + '")' : "'" + title;
+}
+
+function refreshNews() {
+  const lock=LockService.getScriptLock();
+  if (!lock.tryLock(1000)) { console.log('Skipped news: another update holds the lock'); return; }
+  try {
+    const book=book_(), sheet=book.getSheetByName('News');
+    const articles=[], failures=[];
+    fetchBatches_(NEWS_FEEDS.map(([name,url])=>({name,request:req_(url)})),(feed,response,issue)=>{
+      try {
+        if (!response) throw new Error(issue);
+        if (response.getResponseCode()!==200) throw new Error('HTTP '+response.getResponseCode());
+        const channel=XmlService.parse(response.getContentText()).getRootElement().getChild('channel');
+        if (!channel) throw new Error('RSS channel missing');
+        channel.getChildren('item').forEach(item=>{
+          const title=(item.getChildText('title')||'').trim();
+          const time=Date.parse(item.getChildText('pubDate'));
+          const source=item.getChildText('source')||feed.name;
+          if (title && Number.isFinite(time)) articles.push({title,time,source,url:item.getChildText('link')||''});
+        });
+      } catch(error) { failures.push(feed.name+': '+error.message); }
+    });
+    if (failures.length===NEWS_FEEDS.length) {
+      sheet.getRange('F1').setValue(failures.join(' | '));
+      renderNewsDashboard_(book);
+      return;
+    }
+    const seen=new Set();
+    const newest=articles.sort((a,b)=>b.time-a.time).filter(a=>{
+      const title=a.title.toLowerCase().replace(/\s+-\s+[^-]+$/,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+      if (seen.has(title)) return false;
+      seen.add(title); return true;
+    }).slice(0,40);
+    sheet.clear();
+    const symbols=watchlist_(book).filter(item=>item.crypto).map(item=>item.symbol);
+    const rows=newest.map(a=>[ist_(a.time),"'" + a.source,linkFormula_(a.url,a.title),tags_(a.title,symbols)]);
+    sheet.getRange(1,1,rows.length+1,4).setValues([['Time (IST)','Source','Headline','Coins mentioned']].concat(rows));
+    header_(sheet.getRange('A1:D1'));
+    sheet.setFrozenRows(1);
+    [170,140,620,175].forEach((w,i)=>sheet.setColumnWidth(i+1,w));
+    sheet.getRange('F1').setValue(failures.length?failures.join(' | '):'OK · 3 feeds').setWrap(true);
+    sheet.setColumnWidth(6,310);
+    renderNewsDashboard_(book);
+    console.log('NEWS ' + newest.length + ' rows. ' + failures.join(' | '));
+    book.toast(newest.length+' headlines · '+failures.length+' unavailable feeds','EMA News');
+  } finally { lock.releaseLock(); }
+}
+
+function renderNewsDashboard_(book) {
+  const dashboard=book.getSheetByName('Dashboard'), news=book.getSheetByName('News');
+  const n=Math.min(5,Math.max(0,news.getLastRow()-1));
+  const formulas=n?news.getRange(2,3,n,1).getFormulas():[];
+  for(let i=0;i<5;i++) {
+    const cell=dashboard.getRange(41+i,1);
+    if (i<n && formulas[i][0]) cell.setFormula(formulas[i][0]);
+    else cell.setValue(i===0?'No headlines loaded':'');
+  }
+  dashboard.getRange('A41:F45').setWrap(true);
+  dashboard.setRowHeights(41,5,38);
+  dashboard.getRange('A40').setNote(news.getRange('F1').getDisplayValue() || 'Use Refresh news to load headlines.');
+}
+
+function sendAlerts_(rows,settings,props) {
+  if (!settings.token || !settings.chat || !/^\d+:[A-Za-z0-9_-]+$/.test(settings.token)) return;
+  const state=props.getProperties(), updates={}, requests=[];
+  const endpoint='https://api.telegram.org/bot'+settings.token+'/sendMessage';
+  rows.filter(row=>!row.closed&&row.htf).forEach(row=>{
+    const key='DASH_ALERT_'+row.item.symbol;
+    const action=row.action;
+    if (state[key]===action) return;
+    if (!state[key] || (action!==ACTIONS[0] && action!==ACTIONS[4])) { updates[key]=action; return; }
+    const price=n=>n===''?'—':Number(n).toFixed(n>=1?2:8);
+    const text=[action,row.item.symbol,'Price: '+price(row.price),'Score: '+row.score,
+      row.reason,'SL: '+price(row.stop)].join(' | ');
+    requests.push({key,action,request:{url:endpoint,method:'post',muteHttpExceptions:true,payload:{chat_id:settings.chat,text}}});
+  });
+  fetchBatches_(requests,(job,response,issue)=>{
+    try { if (json_(response,issue).ok) updates[job.key]=job.action; }
+    catch(error) { console.log('Telegram delivery failed for ' + job.key); }
+  },Date.now()+20000);
+  props.setProperties(updates);
+}
+
+function startAutoScan() {
+  const book=book_();
+  const lock=LockService.getScriptLock();
+  if (!lock.tryLock(2000)) throw new Error('An update is running. Try again after it finishes.');
+  try {
+    [['runScan',15],['refreshNews',30]].forEach(([handler,minutes])=>{
+      const current=ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()===handler);
+      const replacement=ScriptApp.newTrigger(handler).timeBased().everyMinutes(minutes).create();
+      current.filter(t=>t.getUniqueId()!==replacement.getUniqueId()).forEach(t=>ScriptApp.deleteTrigger(t));
+    });
+    showSchedule_(book);
+    book.toast('Market scan: 15 minutes · News: 30 minutes','EMA Scanner');
+  } finally { lock.releaseLock(); }
+}
+
+function stopAutoScan() {
+  const book=book_(), lock=LockService.getScriptLock();
+  if (!lock.tryLock(2000)) throw new Error('An update is running. Try again after it finishes.');
+  try {
+    ScriptApp.getProjectTriggers().filter(t=>['runScan','refreshNews'].includes(t.getHandlerFunction()))
+      .forEach(t=>ScriptApp.deleteTrigger(t));
+    showSchedule_(book);
+    book.toast('Market and news triggers stopped','EMA Scanner');
+  } finally { lock.releaseLock(); }
+}
+
+/**
+ * TradeRiDE Scanner read-only API, schema 1.0.
+ * GET /exec?key=SECRET&view=all|signals|dashboard|news; default all.
+ * All: schema_version, generated_at, scan, market, summary, signals, news.
+ * Signals: schema_version, generated_at, scan, signals.
+ * Dashboard: schema_version, generated_at, scan, market, summary.
+ * News: schema_version, generated_at, news.
+ * scan = {last_run, auto_scan, run_seconds}; market = {fear_greed, btc}.
+ * fear_greed = {value, label, history_7d}; btc = {price, trend_15m, trend_1h, score}.
+ * summary = {bullish, bearish, strong_buy, buy, wait, avoid, sell}.
+ * signals rows = {symbol, group, source, price, change_24h_pct, ema8, ema50,
+ *   ema200, timeframe, htf_timeframe, trend_15m, trend_htf, trend_1h, rsi14, volume_ratio, dist_ema50_pct, atr14,
+ *   suggested_sl, cross:{type,candles_ago,time}, score, action, reason, status}.
+ * news rows = {time, source, title, url, coins}. Times are ISO 8601 with +05:30.
+ * Percentage values use percentage points; missing measurements are null.
+ * trend_15m is the selected base trend; trend_1h aliases trend_htf.
+ * market_closed marks expired session candles; candle_close is the selected candle end.
+ * entry = {signal, entry, sl, tp1, tp2, rr, qty, margin, valid_until, timeframe,
+ *   notional, leverage, note}. Position inputs remain in Settings; missing quantities are null.
+ * Dashboard and all may include journal totals and per-TF metrics. Win rate is a fraction.
+ * Settings and script properties are never included in HTTP responses.
+ */
+const TRADERIDE_KEY = 'TRADERIDE_API_KEY_V1';
+
+function setupTradeRiDEApi() {
+  writeTradeRiDEKey_(false);
+}
+
+function rotateTradeRiDEKey() {
+  writeTradeRiDEKey_(true);
+  book_().toast('New key in Settings. The previous key is invalid.','TradeRiDE Scanner');
+}
+
+function writeTradeRiDEKey_(rotate) {
+  const props = PropertiesService.getScriptProperties();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    let key = props.getProperty(TRADERIDE_KEY);
+    if (rotate || !key) {
+      key = (Utilities.getUuid().replace(/-/g,'').slice(0,12) +
+        Utilities.getUuid().replace(/-/g,'').slice(0,12));
+      // Commit the new key after the Settings write succeeds.
+    }
+    const settings = book_().getSheetByName('Settings');
+    const labels = settings.getRange(1,1,Math.max(1,settings.getLastRow()),1).getDisplayValues();
+    const index = labels.findIndex(row => row[0] === 'TradeRiDE API Key');
+    const row = index < 0 ? settings.getLastRow()+1 : index+1;
+    settings.getRange(row,1,1,2).setNumberFormat('@').setValues([['TradeRiDE API Key', key]]);
+    settings.getRange(row,2).setNote('Private bearer key for the TradeRiDE Scanner API. Share only with trusted clients.');
+    SpreadsheetApp.flush();
+    props.setProperty(TRADERIDE_KEY,key);
+  } finally { lock.releaseLock(); }
+}
+
+function doGet(e) {
+  const args = e && e.parameter || {};
+  const key = PropertiesService.getScriptProperties().getProperty(TRADERIDE_KEY);
+  if (!tradeRideKeyMatches_(key,args.key)) return tradeRideJson_({error:'unauthorized'});
+  const view = args.view || 'all';
+  if (!['all','signals','dashboard','news'].includes(view)) return tradeRideJson_({error:'invalid_view'});
+  try {
+    return tradeRideJson_(tradeRideSnapshot_(book_(),view));
+  } catch (error) {
+    console.error('TradeRiDE API failed: ' + error.message);
+    return tradeRideJson_({error:'data_unavailable'});
+  }
+}
+
+function tradeRideKeyMatches_(key, supplied) {
+  if (!key || typeof supplied !== 'string' || supplied.length !== key.length) return false;
+  let difference = 0;
+  for (let i=0;i<key.length;i++) difference |= key.charCodeAt(i) ^ supplied.charCodeAt(i);
+  return difference === 0;
+}
+
+function tradeRideJson_(object) {
+  return ContentService.createTextOutput(JSON.stringify(object)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function tradeRideNumber_(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function tradeRideDate_(value) {
+  if (value instanceof Date && !isNaN(value)) {
+    return Utilities.formatDate(value,IST,"yyyy-MM-dd'T'HH:mm:ss") + '+05:30';
+  }
+  const match = String(value||'').match(/(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?\s+IST/);
+  return match ? match[1]+'T'+match[2]+':'+(match[3]||'00')+'+05:30' : '';
+}
+
+function tradeRideTrend_(value) {
+  return /bullish/i.test(value) ? 'bullish' : /bearish/i.test(value) ? 'bearish' : '';
+}
+
+function tradeRideSignals_(sheet) {
+  const actionNames = ['STRONG_BUY','BUY','WAIT','AVOID','SELL'];
+  const grid = sheet.getDataRange().getValues();
+  const h = new Map(grid[0].map((value,index) => [String(value),index]));
+  if (!h.has('Score') || !h.has('Status/Error')) return [];
+  return grid.slice(1).filter(row => row[0] && row[h.get('Status/Error')]).map(row => {
+    const at = name => row[h.get(name)];
+    const n = name => tradeRideNumber_(at(name));
+    const pct = name => n(name) === null ? null : n(name)*100;
+    const status = String(at('Status/Error'));
+    return {
+      symbol:String(at('Symbol')), group:String(at('Group')), source:String(at('Source') || (status.startsWith('OK - ') ? status.slice(5) : '')),
+      name:String(at('Name')||''), timeframe:String(at('TF')||(!h.has('TF')&&status.startsWith('OK - ')?'15m':'')),
+      htf_timeframe:String(at('HTF')||(!h.has('HTF')&&status.startsWith('OK - ')?'1h':'')),
+      candle_close:tradeRideDate_(at('Candle Close (IST)')), market_closed:status.startsWith('⏸ MARKET CLOSED'),
+      price:n('Last Price'), change_24h_pct:pct('24h Change'), ema8:n('EMA 8'), ema50:n('EMA 50'), ema200:n('EMA 200'),
+      trend_15m:tradeRideTrend_(at('Base Trend')||at('15m Trend')),
+      trend_htf:tradeRideTrend_(at('HTF Trend')||at('1H Trend')),
+      trend_1h:tradeRideTrend_(at('HTF Trend')||at('1H Trend')), rsi14:n('RSI 14'),
+      volume_ratio:n('Volume Ratio'), dist_ema50_pct:pct('Distance EMA 50'), atr14:n('ATR 14'), suggested_sl:n('Suggested SL'),
+      cross:{type:tradeRideTrend_(at('Cross'))||'none',candles_ago:n('Candles Ago'),time:tradeRideDate_(at('Cross Time (IST)'))},
+      score:n('Score'), action:actionNames[ACTIONS.indexOf(at('Action'))]||'',reason:String(at('Reason')||''),
+      entry:{signal:String(at('Entry Signal')||''),entry:n('Entry'),sl:n('SL'),tp1:n('TP1'),tp2:n('TP2'),
+        rr:String(at('R:R')||''),qty:n('Qty'),margin:n('Margin'),valid_until:tradeRideDate_(at('Valid Until (IST)')),
+        timeframe:String(at('TF')||''),notional:n('Notional'),leverage:n('Leverage'),note:String(at('Entry Note')||'')},
+      status:status.startsWith('OK - ') ? ('OK'+(status.includes(' | HTF')?' | HTF unavailable':'')) : status
+    };
+  });
+}
+
+function tradeRideNews_(sheet) {
+  const count = Math.min(Math.max(0,sheet.getLastRow()-1),40);
+  if (!count) return [];
+  const range = sheet.getRange(2,1,count,4);
+  const links = range.getFormulas();
+  return range.getDisplayValues().map((row,i) => {
+    const m = links[i][2].match(/^=HYPERLINK\("((?:[^"]|"")*)"\s*[,;]/i);
+    const url = m ? m[1].replace(/""/g,'"') : '';
+    return {time:tradeRideDate_(row[0]),source:row[1],title:row[2],url:/^https?:\/\//i.test(url)?url:'',
+      coins:row[3].split(',').map(s=>s.trim()).filter(Boolean)};
+  }).filter(row=>row.title);
+}
+
+function tradeRideSnapshot_(book,view) {
+  const output = {schema_version:'1.0',generated_at:tradeRideDate_(new Date())};
+  if (view === 'news') {
+    output.news = tradeRideNews_(book.getSheetByName('News'));
+    return output;
+  }
+  const dashboard = book.getSheetByName('Dashboard');
+  const update = dashboard.getRange('A2:A4').getDisplayValues().flat();
+  const elapsed = update[1].match(/([\d.]+) seconds?/);
+  output.scan = {last_run:tradeRideDate_(update[0]),auto_scan:/AUTO SCAN ON/i.test(update[2]),
+    run_seconds:elapsed ? Number(elapsed[1]) : null};
+  const signals = tradeRideSignals_(book.getSheetByName('Signals'));
+  if (view !== 'dashboard') output.signals = signals;
+  if (view !== 'signals') {
+    const fearText = dashboard.getRange('A6').getDisplayValue();
+    const fear = fearText.match(/^(\d+)\s*·\s*(.+)$/);
+    const btc = signals.find(row => row.symbol === 'BTCUSDT' && row.status === 'OK');
+    const mood = dashboard.getRange('D6:D7').getDisplayValues().flat();
+    const moodParts = mood[0].split('·');
+    const btcScore = mood[1].match(/(\d+)\/100/);
+    output.market = {fear_greed:{value:fear ? Number(fear[1]) : null,label:fear ? fear[2] : '',
+      history_7d:dashboard.getRange('H6:N6').getValues()[0].filter(value=>tradeRideNumber_(value)!==null)},
+      btc:btc ? {price:btc.price,trend_15m:btc.trend_15m,trend_htf:btc.trend_htf,trend_1h:btc.trend_htf,
+        timeframe:btc.timeframe,htf_timeframe:btc.htf_timeframe,score:btc.score} :
+        {price:null,trend_15m:tradeRideTrend_(moodParts[0]),trend_htf:tradeRideTrend_(moodParts[1]),
+          trend_1h:tradeRideTrend_(moodParts[1]),timeframe:'',htf_timeframe:'',score:btcScore?Number(btcScore[1]):null}};
+    const summary = {bullish:0,bearish:0,strong_buy:0,buy:0,wait:0,avoid:0,sell:0};
+    signals.forEach(row => {
+      if (row.market_closed || /^ERROR/i.test(row.status)) return;
+      if (row.trend_15m) summary[row.trend_15m]++;
+      if (row.action) summary[row.action.toLowerCase()]++;
+    });
+    output.summary = summary;
+  }
+  if (view === 'all' || view === 'dashboard') output.journal = journalSummaryJson_(book);
+  if (view === 'all') output.news = tradeRideNews_(book.getSheetByName('News'));
+  return output;
+}
+
+function testTradeRiDEApi() {
+  const key = PropertiesService.getScriptProperties().getProperty(TRADERIDE_KEY);
+  const invalid = JSON.parse(doGet({parameter:{key:'wrong'}}).getContent());
+  if (invalid.error !== 'unauthorized') throw new Error('Wrong-key test failed');
+  ['all','signals','dashboard','news'].forEach(view => {
+    const result = JSON.parse(doGet({parameter:{key,view}}).getContent());
+    if (result.error || result.schema_version !== '1.0') throw new Error('View failed: ' + view);
+    console.log(view + ' OK. ' + Object.keys(result).join(', ') + ' | ' +
+      (result.signals ? result.signals.length + ' signals; ' : '') + (result.news ? result.news.length + ' headlines' : ''));
+  });
+}
