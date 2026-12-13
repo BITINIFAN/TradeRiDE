@@ -13,9 +13,9 @@ paper trade plans (BUY NOW / SELL NOW / GET READY). **It never places orders.**
 |---|---|
 | Live sheet | "TradeRiDE Scanner Engine" (owner account: the KS Rana trading Google account) |
 | Bound Apps Script | script ID `1_9xcReohhbIG2nuiMgd0WUYhvA1Zx7wCJvkX6M-5lJbkArgX7_DbMFpF` |
-| Local clone (clasp) | `C:\E-Data\Brand using AI\apps-script-live\` (`Code.js`, `appsscript.json`) |
+| Local clone (clasp) | `C:\E-Data\TradeRiDE\apps-script-live\` (`Code.js`, `appsscript.json`) |
 | Backups | `apps-script-live\backup-YYYY-MM-DD\` (read-only; excluded by `.claspignore`) |
-| Dashboard | `C:\E-Data\Brand using AI\dashboard.html` (open in a browser → Connect → paste /exec URL with `?key=`) |
+| Dashboard | `C:\E-Data\TradeRiDE\dashboard.html` (open in a browser → Connect → paste /exec URL with `?key=`) |
 | API web app deployment | `AKfycbxPnS5l5kGvm6MGT1dTL8MugrOt3POdD-ssZPm6d9RsAOKxrI7IPS7ujKMxx5Ie8sJo` |
 
 `EMA-Dashboard.gs` in the project root is an old partial copy (no API block). Use `apps-script-live\Code.js`.
@@ -158,3 +158,8 @@ backtest and forward test justify it, and only with the owner's explicit go-ahea
 - 2026-12-09: pushed @8 (Backtest Lab outcomes in API + news_status). Backup of @7: backup-2026-12-09-before-push5/. Netlify redeployed (compact cards, Entries popup, live heatmap, news ticker, Crypto default, Stocks under construction, Backtest Lab).
 
 - 2026-12-09: pushed @9: gold/silver scanner source = Binance USDⓈ-M perp XAUUSDT/XAGUSDT first (fallback Yahoo/Twelve/proxy). Backup: backup-2026-12-09-before-push6/. Netlify: My Positions page (live P&L), Gold live chart.
+
+## Moved 2026-12-13
+- Home folder is now `C:\E-Data\TradeRiDE` (own git repo, private GitHub `BITINIFAN/TradeRiDE`, branch main).
+- Old copies under `C:\E-Data\Brand using AI` were removed after a checksum-verified copy. clasp and Netlify state moved with the folders (`.clasp.json`, `netlify-project/.netlify`).
+- Secret guard: `.gitignore` + `tools/secret-guard.sh` via pre-commit / pre-push hooks (`sh tools/install-hooks.sh` after a fresh clone).
